@@ -76,8 +76,8 @@ overlaps, the preferences and how to install it.
 ## Install
 
 CutPlane needs **FreeCAD 1.1 or newer**. It uses numpy and shapely, which come
-with FreeCAD. It is tested on Linux with FreeCAD 1.1.4. Windows and macOS should
-work but have not been tested yet; reports are welcome.
+with FreeCAD. It is tested on Linux with FreeCAD 1.1.4 and 26.3. Windows and macOS
+should work but have not been tested yet; reports are welcome.
 
 **With the Addon Manager** (once CutPlane is listed in FreeCAD's addon index):
 1. Open Tools ▸ Addon manager.
@@ -337,6 +337,8 @@ draw every line 1 px wide.
 
 * **Pictures:** Tools ▸ Save Image and scripted screenshots include the cut
   faces, because they are real geometry in the scene.
+  Now and then FreeCAD's first saved picture leaves out some hatch lines and
+  outlines; saving it again gives the full picture.
 * **Measuring:** press **Done** first, so that clicks select again. You then
   measure on the clipped model; the cut faces themselves cannot be selected.
 * **Drawings:** CutPlane is for looking. For section views on a drawing, use
