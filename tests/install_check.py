@@ -14,7 +14,8 @@ try:
     import sys
     import freecad.CutPlane as cp
     mod = os.path.join(App.getUserAppDataDir(), "Mod", "CutPlane")
-    check(cp.__file__.replace(os.sep, "/").startswith(mod.replace(os.sep, "/") + "/freecad/CutPlane/"),
+    # FreeCAD 26.3 resolves symlinks before putting a Mod folder on sys.path, 1.1 does not
+    check(os.path.realpath(cp.__file__).startswith(os.path.join(os.path.realpath(mod), "freecad", "CutPlane", "")),
           "freecad.CutPlane imported from the Mod folder (%s)" % cp.__file__)
     check("freecad.CutPlane.init_gui" in sys.modules, "FreeCAD ran freecad.CutPlane.init_gui at start-up")
     meta = App.Metadata(os.path.join(mod, "package.xml"))

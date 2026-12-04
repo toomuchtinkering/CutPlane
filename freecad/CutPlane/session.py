@@ -215,7 +215,7 @@ class Session:
         self.last_update_ms = 0.0
         self._pick_pending = False
 
-        self.renderer = render.Renderer(view.getSceneGraph())
+        self.renderer = render.Renderer(scene.selection_root(view))
         self.scene = scene.SceneMeshes(view, skip_nodes=[self.renderer.root])
         self.gizmo = gizmo.Gizmo(self, view, self.renderer.handles)
 

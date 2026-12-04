@@ -27,6 +27,22 @@ def ptr(node):
     return int(node.this)
 
 
+def selection_root(view):
+    """FreeCAD's SoFCUnifiedSelection: the node that holds every object, and the only part of
+    the scene that Save Image renders. view.getSceneGraph() returns it up to FreeCAD 1.1;
+    from 26.3 it returns a separator holding the lights and then this node."""
+    root = view.getSceneGraph()
+    kind = coin.SoType.fromName("SoFCUnifiedSelection")
+    if kind.isBad() or root.isOfType(kind):
+        return root
+    sa = coin.SoSearchAction()
+    sa.setType(kind)
+    sa.setInterest(coin.SoSearchAction.FIRST)
+    sa.apply(root)
+    path = sa.getPath()
+    return path.getTail() if path is not None else root
+
+
 class PartInfo:
     """One sectionable part: the first non-container object on a mesh's scene path."""
 
@@ -47,7 +63,7 @@ def _color_of(c):
 class SceneMeshes:
     def __init__(self, view, skip_nodes=()):
         self.view = view
-        self.root = view.getSceneGraph()
+        self.root = selection_root(view)
         self.skip = {ptr(n) for n in skip_nodes}
         self._mesh_cache = {}           # (faceset, faceset id, coords, coords id) -> (V, T)
         self._root_map = {}

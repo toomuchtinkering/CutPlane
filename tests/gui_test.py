@@ -672,7 +672,8 @@ def main():
     s.plane_changed()
 
     # 10. close ----------------------------------------------------------------------
-    sel_root = view.getSceneGraph()
+    from freecad.CutPlane import scene as SC
+    sel_root = SC.selection_root(view)
     before = sel_root.getNumChildren()
     s.close()
     pump()

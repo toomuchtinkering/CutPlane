@@ -4,8 +4,8 @@
 
   <name>CutPlane</name>
   <description>Live section view: place the cutting plane by clicking a face, edge or datum, drag and tilt it with handles in the 3D view, and see the cut faces filled and hatched per part, with overlaps in red. View only; the document is never changed.</description>
-  <version>0.1.0</version>
-  <date>2026-11-23</date>
+  <version>0.1.1</version>
+  <date>2026-12-04</date>
 
   <maintainer email="toomuchtinkering@gmail.com">Too Much Tinkering</maintainer>
 
