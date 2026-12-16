@@ -337,8 +337,8 @@ draw every line 1 px wide.
 
 * **Pictures:** Tools ▸ Save Image and scripted screenshots include the cut
   faces, because they are real geometry in the scene.
-  Now and then FreeCAD's first saved picture leaves out some hatch lines and
-  outlines; saving it again gives the full picture.
+  Now and then FreeCAD's first saved picture leaves out the cut faces, or some of
+  their hatch lines and outlines; saving it again gives the full picture.
 * **Measuring:** press **Done** first, so that clicks select again. You then
   measure on the clipped model; the cut faces themselves cannot be selected.
 * **Drawings:** CutPlane is for looking. For section views on a drawing, use

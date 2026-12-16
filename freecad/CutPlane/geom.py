@@ -13,6 +13,7 @@ the plane closest to the world origin, so a hatch pattern stays put while the
 plane is dragged along its normal.
 """
 
+import functools
 import math
 
 import numpy as np
@@ -20,6 +21,23 @@ import shapely
 from shapely import affinity
 
 EMPTY = shapely.Polygon()
+
+
+def _geos(fn):
+    """Run a function's shapely calls without numpy's floating-point warnings.
+
+    Shapely's functions are numpy ufuncs, and numpy checks the processor's
+    floating-point flags after each one. GEOS can leave the 'invalid' flag set by
+    a NaN in its own arithmetic, and numpy then prints "RuntimeWarning: invalid
+    value encountered in ..." to the Report view (seen in
+    constrained_delaunay_triangles on FreeCAD 26.3 for macOS arm64; never on
+    x86). Only the decorated functions are quiet: numpy code elsewhere still warns.
+    """
+    @functools.wraps(fn)
+    def run(*args, **kwargs):
+        with np.errstate(all="ignore"):
+            return fn(*args, **kwargs)
+    return run
 
 
 # ----------------------------------------------------------------------
@@ -324,6 +342,7 @@ def _polygonal(g):
     return shapely.union_all(parts) if parts else EMPTY
 
 
+@_geos
 def region_from_loops(loops, min_area=0.0):
     """Material region bounded by closed 2D loops, filled even-odd.
 
@@ -428,7 +447,8 @@ def triangulate(region):
     """(m, 3, 2) triangles covering a shapely polygonal region (holes respected)."""
     if region is None or region.is_empty:
         return np.zeros((0, 3, 2))
-    tris = shapely.get_parts(shapely.constrained_delaunay_triangles(region))
+    with np.errstate(all="ignore"):                  # see _geos
+        tris = shapely.get_parts(shapely.constrained_delaunay_triangles(region))
     if len(tris) == 0:
         return np.zeros((0, 3, 2))
     coords = shapely.get_coordinates(tris)
@@ -438,6 +458,7 @@ def triangulate(region):
         T = np.array(out).reshape(-1, 3, 2)
     else:
         T = coords.reshape(-1, 4, 2)[:, :3].copy()
+    T = T[np.isfinite(T).all(axis=(1, 2))]           # in case GEOS's NaN (see _geos) reached a corner
     # counter-clockwise in (u, v), i.e. facing +n: OpenGL then sees the cap's front
     # from the removed side and lights it with the given normal
     a, b = T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]
@@ -446,6 +467,7 @@ def triangulate(region):
     return T
 
 
+@_geos
 def hatch_segments(region, angle_deg, spacing, max_lines=3000):
     """(k, 2, 2) hatch segments across a region.
 
@@ -528,6 +550,7 @@ def hatch_from_loops(loops, angle_deg, spacing, max_lines=3000):
 OVERLAP_OPEN = 0.6     # an overlap counts if thicker than 2 x this x the larger tolerance
 
 
+@_geos
 def overlaps(regions, min_area=0.0, tols=None):
     """Union of the pairwise overlaps of a list of regions, and the pairs (i, j) involved.
 
@@ -561,6 +584,7 @@ def overlaps(regions, min_area=0.0, tols=None):
     return _polygonal(shapely.union_all(inter[good])), pairs
 
 
+@_geos
 def touching_pairs(regions, gap):
     """Pairs (i, j) of regions closer than gap (neighbours for hatch angle assignment)."""
     idx = [k for k, r in enumerate(regions) if r is not None and not r.is_empty]
@@ -671,9 +695,10 @@ def outline_strip(region, A, width, max_miter=4.0):
     if region is None or region.is_empty or width <= 0:
         return empty
     a = np.asarray(A, dtype=float)
-    polys = shapely.get_parts(shapely.orient_polygons(region))     # outer CCW, holes CW
-    rings = shapely.get_rings(polys)                               # (plain polygons only)
-    coords, ring = shapely.get_coordinates(rings, return_index=True)
+    with np.errstate(all="ignore"):                                # see _geos
+        polys = shapely.get_parts(shapely.orient_polygons(region))     # outer CCW, holes CW
+        rings = shapely.get_rings(polys)                               # (plain polygons only)
+        coords, ring = shapely.get_coordinates(rings, return_index=True)
     if len(coords) < 4:
         return empty
     Q = coords @ a.T                                     # into screen pixels (rotation dropped)

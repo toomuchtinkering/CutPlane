@@ -6,6 +6,7 @@ import math
 import os
 import sys
 import unittest
+import warnings
 
 import numpy as np
 import shapely
@@ -347,6 +348,63 @@ class TestFrames(unittest.TestCase):
         sharp = shapely.Polygon([(0, 0), (100, 0), (0, 5)])                            # very sharp corner
         self.assertTrue(np.isfinite(geom.outline_strip(sharp, np.eye(2), 1.0)[0]).all())
         self.assertEqual(len(geom.outline_strip(shapely.Polygon(), np.eye(2), 3.0)[0]), 0)
+
+
+class TestGeosFloatingPointFlags(unittest.TestCase):
+    """GEOS can leave the processor's 'invalid' flag set after a NaN of its own, and
+    numpy then warns after the shapely call (FreeCAD 26.3 on macOS arm64). x86 never
+    sets it, so these tests plant the flag inside the shapely functions geom uses."""
+
+    NAMES = ("constrained_delaunay_triangles", "union_all", "intersection", "difference",
+             "make_valid", "buffer", "area", "covered_by", "orient_polygons")
+
+    def setUp(self):
+        self.real = {name: getattr(shapely, name) for name in self.NAMES}
+        for name, real in self.real.items():
+            def flagged(*args, _real=real, **kwargs):
+                np.sqrt(np.array([-1.0]))           # sets 'invalid' inside the call
+                return _real(*args, **kwargs)
+            setattr(shapely, name, flagged)
+
+    def tearDown(self):
+        for name, real in self.real.items():
+            setattr(shapely, name, real)
+
+    def test_planted_flag_warns_outside_geom(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            with self.assertRaises(RuntimeWarning):
+                shapely.union_all([shapely.box(0, 0, 1, 1)])
+
+    def test_geom_stays_quiet(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            region = geom.region_from_loops([square((0, 0), 2), square((0, 0), 1), square((5, 0), 1),
+                                             square((5, 0), 2)[[0, 2, 1, 3]]])     # last one self-crossing
+            self.assertFalse(region.is_empty)
+            self.assertEqual(len(geom.triangulate(region)) > 0, True)
+            ov, pairs = geom.overlaps([shapely.box(0, 0, 2, 2), shapely.box(1, 1, 3, 3)], tols=[0.01, 0.01])
+            self.assertEqual(pairs, [(0, 1)])
+            self.assertEqual(geom.touching_pairs([shapely.box(0, 0, 1, 1), shapely.box(1, 0, 2, 1)], 1e-6),
+                             [(0, 1)])
+            self.assertGreater(len(geom.outline_strip(region, np.eye(2), 0.1)[0]), 0)
+            self.assertGreater(len(geom.hatch_segments(region, 45.0, 0.5)), 0)
+
+
+class TestTriangulateNonFinite(unittest.TestCase):
+    def test_drops_triangles_with_nan(self):
+        good = shapely.Polygon([(0, 0), (1, 0), (0, 1)])
+        with np.errstate(invalid="ignore"):         # shapely itself warns about the NaN
+            bad = shapely.Polygon([(0, 0), (np.nan, 0), (0, 1)])
+        real = shapely.constrained_delaunay_triangles
+        shapely.constrained_delaunay_triangles = lambda g, **kw: shapely.GeometryCollection([good, bad])
+        try:
+            T = geom.triangulate(shapely.box(0, 0, 1, 1))
+        finally:
+            shapely.constrained_delaunay_triangles = real
+        self.assertEqual(T.shape, (1, 3, 2))
+        self.assertTrue(np.isfinite(T).all())
+
 
 if __name__ == "__main__":
     unittest.main()

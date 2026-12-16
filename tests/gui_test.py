@@ -150,9 +150,12 @@ def main():
     s.plane_changed()
     shot("02_top_face_down_8.png")
     mw.grab().save(os.path.join(OUT, "02_window.png"))
-    # offscreen rendering (Tools > Save Image, scripts) shows the caps too
+    # offscreen rendering (Tools > Save Image, scripts) shows the caps too. FreeCAD's first
+    # save can leave out nodes that the next one draws, on 1.1.4 even the cap fill, so the
+    # second is checked: a section outside the selection root (26.3) is missing from every save
     vpw = view.graphicsView().viewport()
-    view.saveImage(os.path.join(OUT, "02_saveimage.png"), vpw.width(), vpw.height(), "Current")
+    for name in ("02_saveimage_first.png", "02_saveimage.png"):
+        view.saveImage(os.path.join(OUT, name), vpw.width(), vpw.height(), "Current")
     off = QtGui.QImage(os.path.join(OUT, "02_saveimage.png"))
     live = view.getViewer().grabFramebuffer()
     c3 = np.array((20.0, 15.0, 12.0))                    # centre of the shaft's cap at z=12
