@@ -36,7 +36,9 @@ class SectionPanel(QtGui.QDockWidget):
 
         hint = QtGui.QLabel(HINT)
         hint.setWordWrap(True)
-        hint.setStyleSheet("color: palette(mid);")
+        fade = QtGui.QGraphicsOpacityEffect(hint)   # quieter than the rest, in any theme
+        fade.setOpacity(0.6)
+        hint.setGraphicsEffect(fade)
         lay.addWidget(hint)
 
         # planes -------------------------------------------------------------
@@ -82,6 +84,11 @@ class SectionPanel(QtGui.QDockWidget):
         g.addWidget(self.tilt_label, 2, 2, 1, 2)
 
         row2 = QtGui.QHBoxLayout()
+        self.on_box = QtGui.QCheckBox("On")
+        self.on_box.setToolTip("Cut with this plane. Switch it off to see, and click, what it cuts away; "
+                               "it keeps its place, and placing it again switches it on.")
+        self.on_box.toggled.connect(lambda flag: self.s.set_plane_enabled(self.s.active, flag))
+        row2.addWidget(self.on_box)
         row2.addWidget(_button("Flip", "Keep the other side (or click the grey ball)", self.s.flip_active))
         row2.addWidget(_button("Reset", "Back to where the plane was placed", self.s.reset_active))
         row2.addWidget(_button("View normal", "Look straight at the cut", self.s.view_normal))
@@ -164,15 +171,20 @@ class SectionPanel(QtGui.QDockWidget):
         lay.addWidget(self.status)
 
         bottom = QtGui.QHBoxLayout()
+        remove = QtGui.QPushButton("Remove")
+        remove.setToolTip("End the section view and forget its planes and part lists")
+        remove.clicked.connect(self.s.close)
         done = QtGui.QPushButton("Done")
-        done.setToolTip("Hide this panel and the handles; the section stays (Edit section view brings them back)")
+        done.setToolTip("Close this panel and the handle; the cut stays (Section view opens them again)")
         done.clicked.connect(lambda: self.s.show_panel(False))
-        off = QtGui.QPushButton("Turn off")
-        off.setToolTip("End the section view")
-        off.clicked.connect(self.s.close)
+        hide = QtGui.QPushButton("Hide")
+        hide.setToolTip("Hide the cut and keep its planes and settings "
+                        "(Toggle section view, Shift+X, shows it again)")
+        hide.clicked.connect(lambda: self.s.set_shown(False))
+        bottom.addWidget(remove)                    # apart from the others: it forgets
         bottom.addStretch(1)
         bottom.addWidget(done)
-        bottom.addWidget(off)
+        bottom.addWidget(hide)
         lay.addLayout(bottom)
         lay.addStretch(1)
 
@@ -226,8 +238,17 @@ class SectionPanel(QtGui.QDockWidget):
         for i, b in enumerate(self.plane_buttons):
             b.setVisible(i < n and n > 1)
             b.setChecked(i == self.s.active)
+            on = i >= n or self.s.planes[i].enabled
+            f = b.font()
+            f.setStrikeOut(not on)                  # a plane that is off
+            b.setFont(f)
+            b.setToolTip("Edit plane %d%s" % (i + 1, "" if on else " (off)"))
         self.add_btn.setEnabled(n < 3)
         self.del_btn.setEnabled(n > 1)
+        if n:
+            self.on_box.blockSignals(True)
+            self.on_box.setChecked(self.s.planes[self.s.active].enabled)
+            self.on_box.blockSignals(False)
         self.refresh_values()
 
     def refresh_values(self):

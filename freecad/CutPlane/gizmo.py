@@ -336,7 +336,10 @@ class Gizmo:
         # stem, ball and arrows: over the scene, hiding each other
         geo = coin.SoGroup()
         active = coin.SoSeparator()
-        geo.addChild(active)
+        self.active_sw = coin.SoSwitch()                  # off while the active plane is off
+        self.active_sw.whichChild = _ALL
+        self.active_sw.addChild(active)
+        geo.addChild(self.active_sw)
         self.tf = coin.SoTransform()                      # origin, (u, v, n), world per pixel
         active.addChild(self.tf)
         self.gscale = coin.SoScale()                      # ball size; shared with the base ball
@@ -410,7 +413,10 @@ class Gizmo:
         bs = coin.SoSphere()
         bs.radius = BASE_R
         base.addChild(bs)
-        self.switch.addChild(_on_top(base))
+        self.base_sw = coin.SoSwitch()
+        self.base_sw.whichChild = _ALL
+        self.base_sw.addChild(base)
+        self.switch.addChild(_on_top(self.base_sw))
 
     def remove(self):
         if self._removed:
@@ -447,6 +453,9 @@ class Gizmo:
         if self.visible:
             self.switch.whichChild = _ALL
         p = planes[act]
+        live = _ALL if p.enabled else _NONE              # a plane that is off has no handle
+        self.active_sw.whichChild = live
+        self.base_sw.whichChild = live
         k, L, g = self.k, self.length, self.g
         self.tf.translation.setValue(_vec3(p.origin))
         self.tf.rotation.setValue(_rotation(p.u, p.v, p.n))
@@ -632,6 +641,11 @@ class Gizmo:
         act = self.s.active
         p = self.s.planes[act]
         g = self.g
+        if not p.enabled:                          # no handle: only the other planes' balls
+            for i, q in enumerate(self.s.planes):
+                if i != act and np.linalg.norm(m - self.to_screen(q.origin, vv)) <= INACTIVE_R * g + GRAB_PX:
+                    return ("select", i)
+            return None
         k = self.world_per_px(p.origin, vv)
         o = self.to_screen(p.origin, vv)
         h = self.to_screen(self.head_point(p, k), vv)

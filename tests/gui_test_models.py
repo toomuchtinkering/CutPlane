@@ -133,7 +133,7 @@ def main():
     view = Gui.ActiveDocument.ActiveView
     front_view(view)
     Gui.Selection.clearSelection()
-    s = S.Session.toggle()
+    s = S.Session.open()
     pump()
     out("  parts:", sorted(k[1] for k in s.parts))
     check(("PD", "Body") in s.parts, "the Body is one part (not its features)")
@@ -224,7 +224,7 @@ def main():
     view2 = Gui.ActiveDocument.ActiveView
     front_view(view2)
     Gui.Selection.clearSelection()
-    s = S.Session.toggle()
+    s = S.Session.open()
     pump()
     keys = sorted(k[1] for k in s.parts)
     out("  assembly parts:", keys)
@@ -268,7 +268,7 @@ def main():
     front_view(view3)
     Gui.Selection.clearSelection()
     t0 = time.perf_counter()
-    s = S.Session.toggle()
+    s = S.Session.open()
     pump()
     out("  start ms %.0f, harvest ms %.0f, parts %d, triangles %d" % (
         (time.perf_counter() - t0) * 1e3, s.harvest_ms, len(s.parts), sum(len(i.T) for i in s.instances)))

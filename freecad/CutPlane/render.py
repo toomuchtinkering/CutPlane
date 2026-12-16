@@ -312,8 +312,7 @@ class Renderer:
         pick.style = coin.SoPickStyle.UNPICKABLE
         self.outline_root.addChild(pick)
         ds = coin.SoDrawStyle()
-        ds.lineWidth = 1.0
-        ds.linePattern = 0xF0F0
+        ds.lineWidth = 1.0              # dashed as geometry (set_frame): no linePattern, see there
         self.outline_root.addChild(ds)
         self.outline_color = coin.SoBaseColor()
         self.outline_color.rgb.setValue(1.0, 0.55, 0.0)
@@ -325,6 +324,7 @@ class Renderer:
         self.outline_lines.numVertices.setNum(0)
 
     def remove(self):
+        """Take the section out of the scene (also to hide it: attach puts it back)."""
         for n in (self.root, self.clip_group):
             try:
                 idx = self.sel.findChild(n)
@@ -333,34 +333,37 @@ class Renderer:
             except Exception:
                 pass
 
+    def attach(self):
+        for n in (self.clip_group, self.root):      # as in __init__: root first, then the clips
+            if self.sel.findChild(n) < 0:
+                self.sel.insertChild(n, 0)
+
     # -- clip planes -------------------------------------------------------
     def set_planes(self, planes, slack):
-        """planes: objects with origin, n. slack moves each plane a hair to the removed side."""
+        """planes: objects with origin, n and enabled. slack moves each plane a hair to the
+        removed side. A plane that is off clips nothing and has no cap."""
+        on = [k < len(planes) and getattr(planes[k], "enabled", True) for k in range(len(self.clips))]
         for k, c in enumerate(self.clips):
-            if k < len(planes):
+            if on[k]:
                 p = planes[k]
                 d = float(np.dot(p.n, p.origin)) + slack
                 c.plane.setValue(coin.SbPlane(_sbvec(-p.n), -d))
-                c.on = True
-            else:
-                c.on = False
+            c.on = on[k]
         for k, pc in enumerate(self.caps):
-            pc.set_clips([self.clips[j] for j in range(len(planes)) if j != k])
-            if k >= len(planes):
+            pc.set_clips([self.clips[j] for j in range(len(self.clips)) if j != k and on[j]])
+            if not on[k]:
                 pc.clear()
 
     # -- outlines of the planes --------------------------------------------
-    def set_outlines(self, polys):
-        """polys: list of (k, 3) closed polygons (the plane inside the scene box)."""
-        pts, counts = [], []
-        for P in polys:
-            if len(P) >= 3:
-                pts.append(np.concatenate((P, P[:1])))
-                counts.append(len(P) + 1)
-        if pts:
-            _set_points(self.outline_coords, np.concatenate(pts))
-            self.outline_lines.numVertices.setNum(len(counts))
-            self.outline_lines.numVertices.setValues(0, len(counts), counts)
+    def set_frame(self, dashes):
+        """The plane frame: dashes (m, 2, 3) from geom.dash_polygon, or None. VMware's SVGA
+        driver draws stippled lines (SoDrawStyle.linePattern) in the wrong place once the
+        view turns, further off the more it turns; plain segments it draws right."""
+        if dashes is not None and len(dashes):
+            _set_points(self.outline_coords, np.asarray(dashes, dtype=float).reshape(-1, 3))
+            m = len(dashes)
+            self.outline_lines.numVertices.setNum(m)
+            self.outline_lines.numVertices.setValues(0, m, [2] * m)
         else:
             self.outline_coords.point.setNum(0)
             self.outline_lines.numVertices.setNum(0)
