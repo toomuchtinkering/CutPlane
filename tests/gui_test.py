@@ -129,7 +129,7 @@ def main():
                if f.Surface.__class__.__name__ == "Plane" and abs(f.normalAt(0, 0).z - 1) < 1e-9)
     Gui.Selection.clearSelection()
     Gui.Selection.addSelection(doc.Name, "Housing", "Face%d" % (top + 1), 5, 5, 20)
-    s = S.Session.toggle()
+    s = S.Session.open()
     pump()
     check(s is not None and S.Session.current is s, "session started")
     p = s.planes[0]
@@ -545,6 +545,24 @@ def main():
             i0 += c
         return area / length if length else 0.0
 
+    def frame_dashes():
+        """The plane frame on screen: median dash length, the drawn share of its length, and
+        how far its points lie off the active plane (mm)."""
+        from freecad.CutPlane import render as R
+        vv = g._vv()
+        pts = s.renderer.outline_coords.point
+        if pts.getNum() < 2:
+            return 0.0, 0.0, float("inf")
+        D = np.array([pts[i].getValue() for i in range(pts.getNum())]).reshape(-1, 2, 3)
+        a = np.array([g.to_screen(q, vv) for q in D[:, 0]])
+        b = np.array([g.to_screen(q, vv) for q in D[:, 1]])
+        lens = np.linalg.norm(b - a, axis=1)
+        pp = s.planes[s.active]
+        Q = np.array([g.to_screen(q, vv) for q in R.box_section(s.lo, s.hi, pp.origin, pp.n)])
+        per = float(np.linalg.norm(np.roll(Q, -1, axis=0) - Q, axis=1).sum())
+        off = float(np.abs((D.reshape(-1, 3) - pp.origin) @ pp.n).max())
+        return float(np.median(lens)), (float(lens.sum()) / per if per else 0.0), off
+
     def hatch_gaps(k=0):
         """On-screen distance between neighbouring hatch lines, per hatch colour (part)."""
         cap = s.renderer.caps[k]
@@ -608,6 +626,11 @@ def main():
         p.set_offset(-8)
         s.plane_changed()
         grp.SetInt(prefs.OUTLINE_WIDTH, 7)
+        root = s.renderer.outline_root
+        styles = [root.getChild(i) for i in range(root.getNumChildren())
+                  if root.getChild(i).isOfType(coin.SoDrawStyle.getClassTypeId())]
+        check(styles and all(d.linePattern.getValue() == 0xFFFF for d in styles),
+              "plane frame dashed as geometry, without a line pattern (VMware's driver misplaces stipple)")
         for name, setup in (("isometric", lambda: view.getCameraNode().orientation.setValue(
                                 coin.SbRotation(0.424708, 0.17592, 0.339851, 0.820473))),
                             ("face-on", lambda: view.getCameraNode().orientation.setValue(
@@ -640,7 +663,24 @@ def main():
                   "%s view: hatch lines about 18 px apart on screen" % name)
             w = strip_width()
             check(7 * 0.85 <= w <= 7 * 1.15, "%s view: outline about 7 px wide on screen (%.1f)" % (name, w))
+            dash, share, off = frame_dashes()
+            check(4 / 1.3 <= dash <= 4 * 1.3 and 0.4 <= share <= 0.6 and off < 1e-4 * s.diag,
+                  "%s view: plane frame in the plane, dashes about 4 px on screen (%.1f px, %.0f %% drawn, "
+                  "%.1g mm off)" % (name, dash, 100 * share, off))
         view.getCameraNode().orientation.setValue(coin.SbRotation(0.424708, 0.17592, 0.339851, 0.820473))
+        pump(6)
+        shot("09d_frame_before_zoom.png")
+        cam = view.getCameraNode()
+        h0 = cam.height.getValue()
+        cam.height.setValue(h0 / 2)           # zoom in 2x: only the render callback rebuilds the frame
+        view.redraw()
+        for _ in range(4):
+            pump(6)
+            time.sleep(0.1)
+        dash, share, off = frame_dashes()
+        check(4 / 1.3 <= dash <= 4 * 1.3 and off < 1e-4 * s.diag,
+              "zoomed in 2x: the plane frame's dashes are rebuilt, still about 4 px (%.1f px)" % dash)
+        cam.height.setValue(h0)
         pump(6)
         grp.SetInt(prefs.HATCH_PX, 36)
         pump(4)
@@ -687,18 +727,177 @@ def main():
              else str(sel_root.getChild(i).getName()) for i in range(sel_root.getNumChildren())]
     check(not any("CutPlane" in n for n in names), "no CutPlane nodes left")
 
-    # 11. toggling twice ends it; closing the document ends it cleanly ------------------
-    s2 = S.Session.toggle()
+    # 11. Section view, Toggle section view, Remove; planes on and off -------------------
+    from freecad.CutPlane import commands as CM
+    toggle = Gui.Command.get(CM.TOGGLE).getAction()[0]
+    check(toggle.isCheckable() and not toggle.isChecked(), "Toggle section view is checkable, unticked without a section")
+    s2 = S.Session.open()
     pump()
-    check(s2 is not None, "section view starts again")
-    S.Session.toggle()
+    check(s2 is not None and S.Session.of(view) is s2 and s2.panel.isVisible() and s2.gizmo.visible,
+          "Section view starts a section with its panel")
+    check(toggle.isChecked(), "Toggle section view ticked while the section is shown")
+    check(s2.panel.on_box.isChecked(), "a new section's plane shows On ticked")
+    s2.planes[0].set_offset(-4.0)
+    s2.add_plane(s2._default_ref((), "front"))
+    s2.planes[1].set_offset(2.0)
+    block_key = next(k for k in s2.parts if k[1] == "Block")
+    s2.exclude = [block_key]
+    s2._apply_filters()
+    s2._update_caps()
     pump()
-    check(S.Session.current is None, "the same command turns it off")
-    s3 = S.Session.toggle()
+    state = [(q.origin.round(6).tolist(), q.n.round(6).tolist(), q.enabled) for q in s2.planes]
+
+    # one plane off: no clip, no cap, no handle; the other plane is no longer clipped by it
+    check(s2.active == 1, "the new plane is the active one")
+    s2.panel.on_box.setChecked(False)
+    s2._update_caps()
     pump()
+    R = s2.renderer
+    check(not s2.planes[1].enabled and R.clips[0].on.getValue() and not R.clips[1].on.getValue(),
+          "plane 2 off: only plane 1 clips")
+    check(R.caps[1].fill_coords.point.getNum() == 0 and R.caps[0].fill_coords.point.getNum() > 0,
+          "plane 2 off: no cap of its own; plane 1 still capped")
+    check(R.caps[0].clips.getNumChildren() == 0, "plane 1's cap is no longer clipped by plane 2")
+    check(s2.gizmo.active_sw.whichChild.getValue() == GZ._NONE and s2.gizmo.base_sw.whichChild.getValue() == GZ._NONE,
+          "plane 2 off: no handle")
+    hx, hy = s2.gizmo.to_screen(s2.gizmo.head_point())
+    check(s2.gizmo.hit(hx, hy) is None, "plane 2 off: its grey ball does not react")
+    check(s2.panel.plane_buttons[1].font().strikeOut() and not s2.panel.plane_buttons[0].font().strikeOut(),
+          "panel: plane 2's button struck through")
+    check("plane 2 is off" in s2.status, "status says the plane is off (%s)" % s2.status)
+    s2.set_active(0)
+    pump()
+    check(s2.panel.on_box.isChecked() and s2.gizmo.active_sw.whichChild.getValue() == GZ._ALL,
+          "plane 1 active: On ticked, handle shown")
+    s2.set_active(1)
+    pump()
+    check(not s2.panel.on_box.isChecked(), "plane 2 active again: On unticked")
+    s2.panel.on_box.setChecked(True)
+    s2._update_caps()
+    pump()
+    check(s2.planes[1].enabled and R.clips[1].on.getValue() and R.caps[1].fill_coords.point.getNum() > 0,
+          "plane 2 on again: clips and caps")
+    s2.panel.on_box.setChecked(False)
+    pump()
+    Gui.Selection.clearSelection()
+    Gui.Selection.addSelection(doc.Name, "Housing", "Face%d" % (top + 1), 5, 5, 20)
+    pump(10)
+    check(s2.planes[1].enabled and np.allclose(s2.planes[1].n, (0, 0, 1)),
+          "a click places the plane that is off, and switches it on")
+    s2.planes[1].set_offset(2.0)
+    s2.plane_changed()
+    pump()
+    state = [(q.origin.round(6).tolist(), q.n.round(6).tolist(), q.enabled) for q in s2.planes]
+
+    # Toggle: hide keeps everything but the meshes; show brings it back as it was
+    sel_root = SC.selection_root(view)
+    toggle.trigger()                                   # what Shift+X and the toolbar button do
+    pump()
+    check(S.Session.of(view) is s2 and not s2.shown and not s2.closed, "Toggle hides the section and keeps it")
+    check(sel_root.findChild(R.root) < 0 and sel_root.findChild(R.clip_group) < 0, "hidden: no nodes in the scene")
+    check(not s2.panel.isVisible() and not s2.gizmo.visible, "hidden: panel and handle hidden")
+    check(not s2.instances and not s2.parts and not s2._cap_cache, "hidden: the meshes are dropped")
+    check(not toggle.isChecked(), "Toggle section view unticked while hidden")
+    b2.Placement.Base = App.Vector(2, 0, 0)            # the document changes while hidden
+    doc.recompute()
+    pump(6)
+    check(not s2.timer.isActive() and s2.scene_dirty and not s2.instances,
+          "hidden: a change only marks it for later")
+    check(s2.gizmo.hit(hx, hy) is None, "hidden: the handle does not react")
+    toggle.trigger()
+    pump()
+    s2._update_caps()
+    pump()
+    check(s2.shown and sel_root.findChild(R.root) >= 0 and sel_root.findChild(R.clip_group) >= 0,
+          "Toggle shows it again")
+    check(s2.panel.isVisible() and s2.gizmo.visible, "shown again: the panel comes back, as it was")
+    check([(q.origin.round(6).tolist(), q.n.round(6).tolist(), q.enabled) for q in s2.planes] == state,
+          "shown again: planes, offsets and on/off as before")
+    check(s2.exclude == [block_key] and block_key not in s2.sectioned, "shown again: the part lists as before")
+    check(s2.instances and R.caps[0].fill_coords.point.getNum() > 0, "shown again: meshes read again, caps drawn")
+    check(toggle.isChecked(), "Toggle section view ticked again")
+
+    # Done, then Section view: the same section, with the panel
+    s2.show_panel(False)
+    pump()
+    check(S.Session.open() is s2 and s2.panel.isVisible() and len(s2.planes) == 2,
+          "Section view after Done opens the same section's panel")
+    s2.show_panel(False)
+    Gui.Selection.clearSelection()
+    Gui.Selection.addSelection(doc.Name, "Housing", "Face%d" % (top + 1), 5, 5, 20)
+    s2.set_active(0)
+    S.Session.open()
+    pump()
+    check(len(s2.planes) == 2 and np.allclose(s2.planes[0].n, (0, 0, 1)) and abs(s2.planes[0].origin[2] - 20) < 1e-9
+          and np.allclose(s2.planes[1].origin, state[1][0]),
+          "Section view with a face selected places the active plane; the other stays")
+    check(not Gui.Selection.getSelectionEx("", 0), "and takes the selection")
+
+    # Remove: the only delete
+    before = sel_root.getNumChildren()
+    Gui.runCommand("CutPlane_RemoveSection")
+    pump()
+    check(s2.closed and S.Session.of(view) is None and sel_root.getNumChildren() == before - 2,
+          "Remove section view ends it and takes its nodes")
+    check(not toggle.isChecked(), "Toggle section view unticked after Remove")
+    toggle.trigger()
+    pump()
+    s3 = S.Session.of(view)
+    check(s3 is not None and s3.shown and s3.panel.isVisible() and toggle.isChecked(),
+          "Toggle without a section starts one")
+    remove_btn = next(b for b in s3.panel.findChildren(QtGui.QPushButton) if b.text() == "Remove")
+    hide_btn = next(b for b in s3.panel.findChildren(QtGui.QPushButton) if b.text() == "Hide")
+    hide_btn.click()
+    pump()
+    check(not s3.shown and not s3.closed, "panel: Hide hides and keeps it")
+    S.Session.open()
+    pump()
+    check(s3.shown and s3.panel.isVisible(), "Section view shows a hidden section, with its panel")
+    remove_btn.click()
+    pump()
+    check(s3.closed and S.Session.of(view) is None, "panel: Remove ends it")
+
+    # a section per 3D view; one panel at a time
+    s3 = S.Session.open()
+    pump()
+    s3.planes[0].set_offset(-3.0)
+    s3.plane_changed()
+    doc2 = App.newDocument("CutTest2")
+    doc2.addObject("Part::Box", "Box2")
+    doc2.recompute()
+    pump(10)
+    view2 = Gui.ActiveDocument.ActiveView
+    view2.fitAll()
+    s4 = S.Session.open()
+    pump()
+    check(s4 is not s3 and S.Session.of(view2) is s4 and S.Session.of(view) is s3 and not s3.closed,
+          "another 3D view gets its own section; the first one stays")
+    check(s4.panel.isVisible() and not s3.panel.isVisible() and S.Session.current is s4, "one panel at a time")
+    check(SC.selection_root(view).findChild(s3.renderer.root) >= 0, "the first view keeps its cut")
+    w = view.graphicsView()
+    while w is not None and not isinstance(w, QtGui.QMdiSubWindow):
+        w = w.parentWidget()
+    mw.findChild(QtGui.QMdiArea).setActiveSubWindow(w)
+    pump(10)
+    check(S.Session.open() is s3 and s3.panel.isVisible() and not s4.panel.isVisible()
+          and abs(s3.planes[0].offset() + 3.0) < 1e-9, "back in the first view: its own section and panel")
+    w2 = view2.graphicsView()                          # view 2 in front, view 1's panel open
+    while w2 is not None and not isinstance(w2, QtGui.QMdiSubWindow):
+        w2 = w2.parentWidget()
+    mw.findChild(QtGui.QMdiArea).setActiveSubWindow(w2)
+    pump(10)
+    Gui.Selection.addSelection(doc2.Name, "Box2", "Face6", 5, 5, 10)
+    pump(10)
+    check(s3.panel.isVisible() and abs(s3.planes[0].offset() + 3.0) < 1e-9 and len(s3.planes) == 1,
+          "a click in the other document's view does not move this plane")
+    Gui.Selection.clearSelection()
+    App.closeDocument(doc2.Name)
+    pump(20)
+    check(s4.closed and S.Session.sessions == [s3] and S.Session.current is s3, "closing a document ends only its section")
     App.closeDocument(doc.Name)
     pump(20)
-    check(S.Session.current is None and s3.closed, "closing the document ends the section view")
+    check(S.Session.current is None and s3.closed and not S.Session.sessions,
+          "closing the document ends the section view")
     docks = [d for d in Gui.getMainWindow().findChildren(QtGui.QDockWidget)
              if d.objectName() == "CutPlaneSectionPanel" and d.isVisible()]
     check(not docks, "panel gone with the document")

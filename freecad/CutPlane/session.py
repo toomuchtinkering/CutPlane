@@ -24,6 +24,7 @@ IDLE_INTERVAL_MS = 40
 SNAP_RADIUS_PX = 6          # pick radius when looking for snap points
 HATCH_STRETCH = 3.0         # automatic hatch on a plane seen at an angle: at most this
                             # many times the spacing it has seen face-on
+FRAME_DASH = 4.0            # the plane frame's dashes and gaps, screen pixels
 
 
 class SectionPlane:
@@ -34,6 +35,7 @@ class SectionPlane:
         self.origin = ref.origin.copy()
         self.n = ref.normal.copy()
         self.u = ref.u.copy()
+        self.enabled = True             # off: no cut, no cap, no handle; the plane is kept
 
     @property
     def v(self):
@@ -46,10 +48,12 @@ class SectionPlane:
     def copy(self):
         c = SectionPlane.__new__(SectionPlane)
         c.ref, c.origin, c.n, c.u = self.ref, self.origin.copy(), self.n.copy(), self.u.copy()
+        c.enabled = self.enabled
         return c
 
     def assign(self, other):
         self.ref, self.origin, self.n, self.u = other.ref, other.origin.copy(), other.n.copy(), other.u.copy()
+        self.enabled = other.enabled
 
     def offset(self):
         """Distance of the plane from its reference point, along the normal (the handle's stem)."""
@@ -165,36 +169,112 @@ class _GuiObserver:
 # ----------------------------------------------------------------------
 # Session
 # ----------------------------------------------------------------------
+def active_view():
+    """The active 3D view, or None."""
+    gdoc = Gui.ActiveDocument
+    view = gdoc.ActiveView if gdoc is not None else None
+    return view if view is not None and hasattr(view, "getSceneGraph") else None
+
+
+def _same_view(a, b):
+    if a is b:
+        return True
+    try:
+        return a.graphicsView() is b.graphicsView()
+    except Exception:
+        return False
+
+
+def _sync_commands():
+    """The Toggle section view command shows whether the active view's section is shown."""
+    try:
+        from . import commands
+        commands.sync_toggle()
+    except Exception:
+        pass
+
+
 class Session:
-    current = None
+    """The section of one 3D view. Each view keeps its own until it is removed; one
+    panel is open at a time."""
+    sessions = []                   # live sessions, one per 3D view
+    current = None                  # the one whose panel was opened last
 
     @classmethod
-    def toggle(cls):
-        view = Gui.ActiveDocument.ActiveView if Gui.ActiveDocument else None
-        if cls.current is not None:
-            same = cls.current.view is view
-            cls.current.close()
-            if same:
-                return None
-        if view is None or not hasattr(view, "getSceneGraph"):
-            App.Console.PrintWarning("CutPlane: the active view is not a 3D view\n")
+    def of(cls, view):
+        """The section of a 3D view, or None."""
+        if view is None:
             return None
+        return next((s for s in cls.sessions if not s.closed and _same_view(s.view, view)), None)
+
+    @classmethod
+    def _active_or_warn(cls):
+        view = active_view()
+        if view is None:
+            App.Console.PrintWarning("CutPlane: the active view is not a 3D view\n")
+        return view
+
+    @classmethod
+    def _begin(cls, view):
         s = cls(view)
         s.start()
         return s
 
     @classmethod
-    def edit(cls):
-        if cls.current is not None:
-            cls.current.show_panel(True)
+    def open(cls):
+        """Section view: show the active view's section with its panel, or start one.
+        Never removes anything. A face, edge or datum selected places the active plane;
+        whole parts selected become the parts to cut (as when starting)."""
+        view = cls._active_or_warn()
+        if view is None:
+            return None
+        s = cls.of(view)
+        if s is None:
+            return cls._begin(view)
+        ref, include = s._read_selection()
+        Gui.Selection.clearSelection()
+        s.set_shown(True)
+        s.show_panel(True)
+        if include:
+            s.include = include
+            s._apply_filters()
+            s.panel.refresh_lists()
+        if ref is not None:
+            s.set_reference(ref)
+        else:
+            s.plane_changed()
+        return s
+
+    @classmethod
+    def toggle_shown(cls):
+        """Toggle section view: hide or show the active view's section, keeping its planes,
+        offsets, tilts and part lists; start one if there is none."""
+        view = cls._active_or_warn()
+        if view is None:
+            return None
+        s = cls.of(view)
+        if s is None:
+            return cls._begin(view)
+        s.set_shown(not s.shown)
+        return s
+
+    @classmethod
+    def remove(cls):
+        """Remove section view: end the active view's section and forget it."""
+        s = cls.of(active_view())
+        if s is not None:
+            s.close()
 
     def __init__(self, view):
         from . import panel                      # Qt widgets: imported late
         Session.current = self
+        Session.sessions.append(self)
         self.view = view
         self.gdoc = Gui.ActiveDocument
         self.doc_name = self.gdoc.Document.Name
         self.closed = False
+        self.shown = True               # False: hidden, everything kept but the meshes
+        self._panel_wanted = True       # whether showing again opens the panel
         self.opts = Options()
         self.planes = []
         self.active = 0
@@ -239,11 +319,14 @@ class Session:
             pass
 
     # -- lifecycle -----------------------------------------------------------
-    def start(self):
-        self._harvest()
+    def _read_selection(self):
+        """(reference, part keys) from what is selected in this view's document: the first
+        face, edge or datum, and the whole parts."""
         toward = self.toward()
         ref, include = None, []
         for s in Gui.Selection.getSelectionEx("", 0):
+            if getattr(s, "DocumentName", self.doc_name) != self.doc_name:
+                continue
             subs = s.SubElementNames or ("",)
             pts = s.PickedPoints
             for k, sub in enumerate(subs):
@@ -255,17 +338,25 @@ class Session:
                     key = self.part_key_for(s.Object, sub)
                     if key is not None and key not in include:
                         include.append(key)
+        return ref, include
+
+    def start(self):
+        self._harvest()
+        ref, include = self._read_selection()
         self.include = include
         if ref is None:
             ref = self._default_ref(include)
         self.planes = [SectionPlane(ref)]
         self.active = 0
+        self.panel.refresh_planes()             # built before there was a plane
         Gui.Selection.clearSelection()
         self._apply_filters()
         self.show_panel(True)
         self.plane_changed()
+        _sync_commands()
 
     def close(self):
+        """Remove: end the section and forget it."""
         if self.closed:
             return
         self.closed = True
@@ -278,8 +369,7 @@ class Session:
                 fn()
             except Exception:
                 pass
-        if Session.current is self:
-            Session.current = None
+        self._forget()
 
     def _view_destroyed(self, *_args):
         self.closed = True              # the scene graph is gone with the view
@@ -292,17 +382,65 @@ class Session:
                 fn()
             except Exception:
                 pass
+        self._forget()
+
+    def _forget(self):
+        if self in Session.sessions:
+            Session.sessions.remove(self)
         if Session.current is self:
-            Session.current = None
+            Session.current = Session.sessions[-1] if Session.sessions else None
+        _sync_commands()
 
     def show_panel(self, flag):
+        if flag and not self.closed:
+            if not self.shown:
+                self.set_shown(True)
+            for o in Session.sessions:              # one panel at a time
+                if o is not self and not o.closed and o.panel.isVisible():
+                    o.show_panel(False)
+            Session.current = self
         self.panel.setVisible(flag)
         self.gizmo.set_visible(flag)
         self._update_outlines()
 
+    def set_shown(self, flag):
+        """Hide or show the whole section. Hidden, it keeps its planes, offsets, tilts and
+        part lists, but drops the meshes it read from the scene (read again on showing)."""
+        if self.closed or bool(flag) == self.shown:
+            return
+        if not flag:
+            if self.gizmo.drag is not None:
+                self.gizmo._cancel()
+            self._panel_wanted = self.panel.isVisible()
+            self.panel.setVisible(False)
+            self.gizmo.set_visible(False)
+            self.shown = False
+            self.timer.stop()
+            self.renderer.remove()
+            self._drop_meshes()
+        else:
+            self.shown = True
+            self.renderer.attach()
+            self.scene_dirty = True
+            if self._panel_wanted:
+                self.show_panel(True)
+            self.plane_changed()
+        _sync_commands()
+
+    def _drop_meshes(self):
+        self.instances, self.parts, self.sectioned = [], {}, set()
+        self._cap_cache.clear()
+        self._hatch_cache.clear()
+        self._strip_cache.clear()
+        self.cut_keys = {}
+        self.scene_dirty = True
+        self.renderer.set_excluded([])
+        for pc in self.renderer.caps:
+            pc.clear()
+
     @property
     def editing(self):
-        return not self.closed and self.panel.isVisible()
+        return not self.closed and self.shown and self.panel.isVisible()
 
     # -- helpers -------------------------------------------------------------
     def toward(self):
@@ -343,7 +481,8 @@ class Session:
         if self.closed:
             return
         self.scene_dirty = True
-        self._schedule(IDLE_INTERVAL_MS)
+        if self.shown:
+            self._schedule(IDLE_INTERVAL_MS)
 
     def _harvest(self):
         t0 = time.perf_counter()
@@ -405,7 +544,7 @@ class Session:
 
     # -- planes --------------------------------------------------------------
     def plane_changed(self, quick=False):
-        if self.closed:
+        if self.closed or not self.shown:
             return
         self.renderer.set_planes(self.planes, self.slack)
         self.gizmo.refresh()
@@ -414,7 +553,7 @@ class Session:
         self._schedule(DRAG_INTERVAL_MS if quick else 0)
 
     def _schedule(self, ms):
-        if not self.timer.isActive():
+        if self.shown and not self.timer.isActive():
             self.timer.start(ms)
 
     def drag_started(self):
@@ -469,6 +608,13 @@ class Session:
         self.planes[self.active] = SectionPlane(ref)
         self.panel.refresh_planes()
         self.plane_changed()
+
+    def set_plane_enabled(self, idx, flag):
+        """Switch plane idx on or off; off, it cuts nothing and has no handle."""
+        if 0 <= idx < len(self.planes) and self.planes[idx].enabled != bool(flag):
+            self.planes[idx].enabled = bool(flag)
+            self.panel.refresh_planes()
+            self.plane_changed()
 
     def flip_active(self):
         self.planes[self.active].flip()
@@ -570,6 +716,8 @@ class Session:
         if not sel:
             return
         last = sel[-1]
+        if getattr(last, "DocumentName", self.doc_name) != self.doc_name:
+            return                      # a click in another document's view: not ours
         subs = last.SubElementNames or ("",)
         sub = subs[-1]
         pts = last.PickedPoints
@@ -602,11 +750,22 @@ class Session:
 
     # -- outlines and caps -------------------------------------------------------
     def _update_outlines(self):
-        polys = []
-        if self.editing and self.opts.show_plane and self.planes and self.instances:
+        """The plane frame: where the active plane cuts the scene box (a little larger),
+        dashed as geometry, FRAME_DASH px on and off along each edge as seen now (in the
+        steps of plane_metric, so turning the view rebuilds it only now and then)."""
+        dashes, key = None, None
+        if self.editing and self.opts.show_plane and self.planes and self.instances \
+                and self.planes[self.active].enabled:
             p = self.planes[self.active]
-            polys.append(render.box_section(self.lo, self.hi, p.origin, p.n))
-        self.renderer.set_outlines(polys)
+            P = render.box_section(self.lo, self.hi, p.origin, p.n)
+            if len(P) >= 3:
+                A, key = self.plane_metric(self.active)
+                E = np.roll(P, -1, axis=0) - P
+                L = np.maximum(np.linalg.norm(E, axis=1), 1e-300)
+                px = np.linalg.norm(np.column_stack((E @ p.u, E @ p.v)) @ np.asarray(A).T, axis=1) / L
+                dashes = geom.dash_polygon(P, px, FRAME_DASH, FRAME_DASH)
+        self._frame_key = key
+        self.renderer.set_frame(dashes)
 
     def hatch_spacing(self):
         """A representative spacing (the offset field's step): the fixed spacing if set,
@@ -653,14 +812,15 @@ class Session:
         for k in range(len(self.planes)):
             h = tuple(sorted(self.hatch_spacings(k).items())) \
                 if self.opts.hatch and self.opts.hatch_spacing <= 0 else None
-            m = self.plane_metric(k)[1] if self.opts.outline else None
+            m = self.plane_metric(k)[1] \
+                if self.opts.outline or (self.opts.show_plane and k == self.active) else None
             sig.append((h, m))
         return tuple(sig)
 
     def on_scale_changed(self):
         """Zoom or view direction changed (from the handles' render callback): update the
         caps if a hatch spacing or an outline strip changed."""
-        if not self.closed and (self.opts.hatch or self.opts.outline) \
+        if not self.closed and self.shown and (self.opts.hatch or self.opts.outline or self.opts.show_plane) \
                 and self._view_signature() != getattr(self, "_view_used", None):
             self._schedule(IDLE_INTERVAL_MS)
 
@@ -699,7 +859,7 @@ class Session:
         return style
 
     def _update_caps(self):
-        if self.closed:
+        if self.closed or not self.shown:
             return
         t0 = time.perf_counter()
         try:
@@ -707,6 +867,9 @@ class Session:
                 self._harvest()
                 self._apply_filters()
                 self._update_outlines()
+            elif self.editing and self.opts.show_plane and self.planes \
+                    and self.plane_metric(self.active)[1] != getattr(self, "_frame_key", None):
+                self._update_outlines()                       # the view turned or zoomed: new dashes
             insts = [i for i in self.instances if i.part in self.sectioned]
             eps = self.diag * 2e-5
             self._view_used = self._view_signature()
@@ -716,6 +879,11 @@ class Session:
             q = self.diag * 1e-9
             min_area = (self.diag * 1e-7) ** 2
             for k, p in enumerate(self.planes):
+                if not p.enabled:                             # its cap was cleared by set_planes
+                    self.cut_keys[k] = []
+                    if k == self.active:
+                        status.insert(0, "plane %d is off" % (k + 1) if len(self.planes) > 1 else "plane off")
+                    continue
                 o = p.origin + p.n * self.slack
                 pu, pv, pn = p.u, p.v, p.n                    # v is a cross product: once per plane
                 loops = geom.section_loops(insts, o, pn, pu, pv, gap=self.diag * 1e-6)

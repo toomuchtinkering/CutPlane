@@ -727,6 +727,44 @@ def outline_strip(region, A, width, max_miter=4.0):
     return V @ np.linalg.inv(a).T, counts
 
 
+def dash_polygon(P, px_per_mm, on=4.0, off=4.0, max_dashes=4000):
+    """Dashes along the closed polygon P (k, dim): segments (m, 2, dim), each `on` screen
+    pixels long with `off` pixels between them, measured with px_per_mm[i] along edge i
+    (from P[i] to P[i+1]). The pattern runs on round the corners. Built as geometry
+    because some OpenGL drivers (VMware SVGA in a VM) draw stippled lines
+    (SoDrawStyle.linePattern) in the wrong place once the view turns. More than
+    max_dashes would be drawn as fewer, longer ones."""
+    P = np.asarray(P, dtype=float)
+    dim = P.shape[1] if P.ndim == 2 else 3
+    empty = np.zeros((0, 2, dim))
+    if len(P) < 2 or on <= 0:
+        return empty
+    E = np.roll(P, -1, axis=0) - P
+    L = np.linalg.norm(E, axis=1)
+    s = np.asarray(px_per_mm, dtype=float)
+    Lpx = np.where((L > 0) & np.isfinite(s) & (s > 0), L * np.where(np.isfinite(s), s, 0.0), 0.0)
+    period = on + max(float(off), 0.0)
+    total = float(Lpx.sum())
+    if total <= 0:
+        return empty
+    if total / period > max_dashes:
+        grow = total / period / max_dashes
+        on, period = on * grow, period * grow
+    out, phase = [], 0.0
+    for a, d, lp in zip(P, E, Lpx):
+        if lp <= 0:
+            continue
+        starts = np.arange(-phase, lp, period)          # pattern position phase + x: a dash from 0
+        ends = np.minimum(starts + on, lp)
+        starts = np.maximum(starts, 0.0)
+        keep = ends > starts
+        if keep.any():
+            t0, t1 = starts[keep] / lp, ends[keep] / lp
+            out.append(np.stack((a + t0[:, None] * d, a + t1[:, None] * d), axis=1))
+        phase = (phase + lp) % period
+    return np.concatenate(out) if out else empty
+
+
 def strip_triangles(V, counts):
     """(m, 3, 2) triangles of triangle strips (V, counts) as outline_strip returns them."""
     out, i0 = [], 0

@@ -69,6 +69,9 @@ overlaps, the preferences and how to install it.
 * **View only.** CutPlane adds nothing to your document, its tree or the undo
   history, so there is nothing to clean up afterwards. Pictures saved with
   Tools ▸ Save Image include the cut faces.
+* **Off without losing it.** Shift+X hides the section and shows it again as
+  it was. Single planes can be switched off, and each 3D view keeps a section
+  of its own.
 * **In every workbench.** It is on the View menu, the View toolbar, the 3D
   view's right-click menu and Shift+X. The panel is a dock window, so the Tasks
   panel stays free for other tools.
@@ -112,13 +115,13 @@ example `ln -s "$PWD" ~/.local/share/FreeCAD/v1-1/Mod/CutPlane` from inside it.
 
 ## Quick start
 
-1. Open a model and press **Shift+X** (or choose View ▸ Section view).
+1. Open a model and choose **View ▸ Section view** (or press **Shift+X**).
 2. **Click a face.** The plane moves onto it, and the handle appears where you
    clicked.
 3. **Drag the grey ball** into the model. The cut follows the mouse.
 4. **Drag a red or green arrow** to tilt the plane.
-5. Press **Done** to hide the handle and panel and keep the cut. Press Shift+X
-   again to turn it off.
+5. Press **Done** to hide the handle and panel and keep the cut. **Shift+X**
+   hides the cut and shows it again as it was. **Remove** ends it.
 
 ![Dragging the grey ball moves the plane through the assembly; the cut faces update as it goes](docs/images/move.gif)
 
@@ -126,14 +129,22 @@ example `ln -s "$PWD" ~/.local/share/FreeCAD/v1-1/Mod/CutPlane` from inside it.
 
 ### Turning it on and off
 
-CutPlane adds two commands, in every workbench:
+CutPlane adds three commands to the View menu, next to *Clipping plane*
+(*Clipping view* in FreeCAD 26.3), in every workbench:
 
-* **Section view** turns the section on and off. Find it on the View menu
-  (next to *Clipping plane*), on the View toolbar, in the 3D view's right-click
-  menu, and on **Shift+X**. Tools ▸ Customize ▸ Keyboard changes the
-  shortcut.
-* **Edit section view** (View menu) brings back the panel and handle after
-  *Done*.
+* **Section view** opens the panel of the 3D view's section, or starts a
+  section if the view has none. It is also on the View toolbar and in the 3D
+  view's right-click menu. It never removes anything.
+* **Toggle section view**, on **Shift+X** and the View toolbar, hides the
+  section and shows it again as it was: its planes, offsets and tilts, which
+  planes are on, and the part lists. It is ticked while the section is shown.
+  Without a section, it starts one.
+* **Remove section view** ends the section and forgets it, like **Remove** in
+  the panel.
+
+While the 3D view has a section, its right-click menu also has Toggle and
+Remove. Tools ▸ Customize ▸ Keyboard changes the shortcuts; give Remove one if
+you use it often.
 
 ![FreeCAD with a section view: the model tree on the left, the cut assembly in the middle, the Section view panel docked on the right](docs/images/window.png)
 
@@ -145,13 +156,20 @@ What you have selected when you start decides the first plane:
 * **nothing:** the principal plane that faces you best, through the middle of
   the model.
 
+When the view already has a section, **Section view** with a face, edge or
+datum selected places the active plane there, and selected whole parts become
+the *Only cut* list. Everything else stays as it was.
+
 While the panel is open, **a click in the 3D view places the plane; it does
 not select anything**. To select, measure or use another tool, press **Done**.
-The cut stays, the handle and panel hide, and clicks select again.
+The cut stays, the handle and panel hide, and clicks select again. Section view
+brings them back.
 
-**Turn off** in the panel, or Shift+X, ends the section view. Closing the
-document ends it too. There is one section view at a time; starting it in
-another 3D view moves it there.
+Each 3D view keeps its own section until you remove it or close the document.
+One panel is open at a time: opening another view's panel closes the first
+one's, and its cut stays. A hidden section keeps its settings but not the model
+it read; it reads the model again when it is shown, so it costs nothing while
+hidden.
 
 ### Placing the plane
 
@@ -239,6 +257,10 @@ CutPlane sets its size.
   a click on a plane's grey dot in the 3D view. **−** removes the active plane.
 * What remains is the part that every plane keeps. Two planes give a corner or
   a slab; three give a block.
+* **On** in the panel switches the active plane off and keeps it: it no longer
+  cuts, and its handle hides. This lets you see, and click, what it cuts away.
+  Placing the plane again switches it back on. The number of a plane that is
+  off is struck through.
 
 ![Two planes: one through the shaft's axis, one horizontal; the grey dot on the left is the inactive plane](docs/images/two_planes.png)
 
@@ -290,7 +312,7 @@ two parts with Part ▸ Boolean ▸ Intersection.
   * **Offset**: the distance from where the plane was placed, along the stem;
     you can type it;
   * the tilt;
-  * **Flip**, **Reset**, **View normal**;
+  * **On**, **Flip**, **Reset**, **View normal**;
   * the **Top**, **Front** and **Right** planes.
 * **Parts**: what a click does, and the *Only cut* and *Not cut* lists, each
   with **×** to empty it.
@@ -301,8 +323,9 @@ two parts with Part ▸ Boolean ▸ Intersection.
   * **Overlaps red**;
   * **Plane frame**: a dashed outline of the active plane while you edit.
 * The **status line**: how many parts are cut, and any overlaps.
-* **Done** hides the panel and handle and keeps the cut. **Turn off** ends
-  the section view.
+* **Remove** ends the section view and forgets it. **Done** closes the panel
+  and handle and keeps the cut. **Hide** hides the cut too and keeps its
+  settings; Shift+X shows it again.
 
 The panel remembers its display settings. It is a dock window: drag it to
 another side or let it float.
@@ -331,7 +354,9 @@ section view follows a change at once.
 
 **The outline** is a band of triangles just inside each cut face rather than
 a wide line. Some graphics drivers, such as VMware's in a virtual machine,
-draw every line 1 px wide.
+draw every line 1 px wide. For the same reason the plane frame's dashes are
+short line segments rather than a dashed line: that driver draws dashed lines
+in the wrong place once the view turns.
 
 ### Pictures, measuring and drawings
 
@@ -358,6 +383,13 @@ draw every line 1 px wide.
 clicks.** The panel is open, so clicks place the plane. Press **Done**.
 
 **The wrong side is removed.** Click the grey ball, or press Flip.
+
+**I want to click a face that the plane cuts away.** Untick **On** for that
+plane, then click the face: the plane moves there and switches on again.
+
+**Shift+X no longer ends the section.** Since version 0.2.0 it hides the
+section and keeps it. To end it, press **Remove** in the panel or choose View ▸
+Remove section view.
 
 **A part looks hollow instead of cut.** Only closed solids get cut faces.
 Surfaces, open shells and transparent objects are clipped but not filled. Also
@@ -427,9 +459,10 @@ planes at once, and without touching the document.
     tests/run_gui.sh tests/install_check.py        # the installed addon registers its commands
     dev/make_docs.sh                               # remakes the pictures in docs/images
 
-The GUI tests run FreeCAD with your own configuration, but they run with the
-default CutPlane settings and put yours back afterwards. They save screenshots
-to `dev/out/`. The README pictures come from a demo assembly that
+The GUI tests run FreeCAD with a configuration of their own in
+`dev/out/fc-home`, so yours is never touched (`ISOLATE=0` uses yours; they then
+run with the default CutPlane settings and put yours back afterwards). They save
+screenshots to `dev/out/`. The README pictures come from a demo assembly that
 `dev/make_docs.py` builds from Part primitives, so they can be remade after a
 change.
 

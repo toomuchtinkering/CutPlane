@@ -26,9 +26,13 @@ try:
           and all(os.path.exists(os.path.join(mod, l["file"])) for l in meta.License),
           "package.xml: both licences declared, their files exist")
     check(sorted(d["package"] for d in meta.Depend) == ["numpy", "shapely"], "package.xml: depends on numpy, shapely")
-    cmd = Gui.Command.get("CutPlane_SectionView")
-    check(cmd is not None, "command CutPlane_SectionView registered")
-    check(cmd is not None and cmd.getShortcut() == "Shift+X", "shortcut Shift+X (%s)" % (cmd.getShortcut() if cmd else None))
+    for name in ("CutPlane_SectionView", "CutPlane_ToggleSection", "CutPlane_RemoveSection", "CutPlane_EditSection"):
+        check(Gui.Command.get(name) is not None, "command %s registered" % name)
+    cmd = Gui.Command.get("CutPlane_ToggleSection")
+    check(cmd is not None and cmd.getShortcut() == "Shift+X",
+          "Toggle section view on Shift+X (%s)" % (cmd.getShortcut() if cmd else None))
+    check(cmd is not None and all(a.isCheckable() for a in cmd.getAction()), "Toggle section view is checkable")
+    check(Gui.Command.get("CutPlane_SectionView").getShortcut() == "", "Section view has no shortcut of its own")
     from freecad.CutPlane import prefs
     check(prefs._registered, "Edit > Preferences > CutPlane page registered at start-up")
     mw = Gui.getMainWindow()
@@ -42,11 +46,18 @@ try:
         for m in mw.menuBar().actions():
             if m.menu() is not None:
                 texts += [(m.text().replace("&", ""), a.text().replace("&", "")) for a in m.menu().actions()]
-        check(("View", "Section view") in texts, "%s: 'Section view' in the View menu" % wb)
-        check(("View", "Edit section view") in texts, "%s: 'Edit section view' in the View menu" % wb)
+        view_menu = [t for m, t in texts if m == "View"]
+        ours = [t for t in view_menu if t.endswith("section view") or t == "Section view"]
+        check(ours == ["Section view", "Toggle section view", "Remove section view"],
+              "%s: View menu has Section view, Toggle, Remove, in that order (%s)" % (wb, ours))
+        names = [a.objectName() for m in mw.menuBar().actions() if m.menu() is not None
+                 and m.text().replace("&", "") == "View" for a in m.menu().actions()]
+        i = names.index("CutPlane_SectionView") if "CutPlane_SectionView" in names else -1
+        check(i > 0 and names[i - 1] == "Std_ToggleClipPlane",       # its text changed in 26.3
+              "%s: right after Std_ToggleClipPlane (%s)" % (wb, names[i - 1] if i > 0 else None))
         tbs = [tb for tb in mw.findChildren(QtGui.QToolBar) if tb.objectName() == "View"]
-        check(any("Section view" in [a.text().replace("&", "") for a in tb.actions()] for tb in tbs),
-              "%s: button on the View toolbar" % wb)
+        check(any({"Section view", "Toggle section view"} <= {a.text().replace("&", "") for a in tb.actions()}
+                  for tb in tbs), "%s: Section view and Toggle on the View toolbar" % wb)
     # right-click menu of the 3D view, with nothing selected and with a selection
     doc = App.newDocument("Ctx"); doc.addObject("Part::Box", "Box"); doc.recompute(); pump()
     view = Gui.ActiveDocument.ActiveView
@@ -76,10 +87,27 @@ try:
     seen = context_menu()
     out("  context menu, nothing selected:", seen)
     check("Section view" in seen, "'Section view' in the 3D view's context menu with nothing selected")
+    check("Toggle section view" not in seen and "Remove section view" not in seen,
+          "no Toggle or Remove in the context menu without a section")
     Gui.Selection.addSelection(doc.Name, "Box", "Face6", 5, 5, 10)
     seen = context_menu()
     out("  context menu, a face selected:", seen)
     check(seen.count("Section view") == 1, "'Section view' once in the context menu with a selection")
+    from freecad.CutPlane import session as S
+    Gui.Selection.clearSelection()
+    s = S.Session.open()
+    pump()
+    s.show_panel(False)                     # with the panel open, a right click would still open the menu
+    pump()
+    seen = context_menu()
+    out("  context menu, with a section:", seen)
+    i = seen.index("Section view") if "Section view" in seen else -1
+    check(i >= 0 and seen[i + 1:i + 3] == ["Toggle section view", "Remove section view"],
+          "with a section: Section view, Toggle and Remove in the context menu")
+    s.close()
+    pump()
+    seen = context_menu()
+    check("Remove section view" not in seen, "after Remove, no Remove in the context menu")
 except Exception:
     out(traceback.format_exc()); fails.append("exception")
 finally:

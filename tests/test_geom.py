@@ -349,6 +349,30 @@ class TestFrames(unittest.TestCase):
         self.assertTrue(np.isfinite(geom.outline_strip(sharp, np.eye(2), 1.0)[0]).all())
         self.assertEqual(len(geom.outline_strip(shapely.Polygon(), np.eye(2), 3.0)[0]), 0)
 
+    def test_dash_polygon(self):
+        sq = np.array([(0, 0, 5), (10, 0, 5), (10, 10, 5), (0, 10, 5)], float)
+        D = geom.dash_polygon(sq, [2.0] * 4, 4.0, 4.0)       # 2 px per mm: dashes 2 mm, gaps 2 mm
+        self.assertEqual(D.shape, (10, 2, 3))                 # 80 px round, a dash every 8 px
+        self.assertTrue(np.allclose(D[:, :, 2], 5))
+        self.assertTrue(np.allclose(np.linalg.norm(D[:, 1] - D[:, 0], axis=1), 2.0))
+        # the pattern runs on round a corner: an edge of 9 mm (18 px) ends 2 px into a dash
+        tri = np.array([(0, 0), (9, 0), (9, 9)], float)
+        D = geom.dash_polygon(tri, [2.0, 2.0, 2.0], 4.0, 4.0)
+        lengths = np.linalg.norm(D[:, 1] - D[:, 0], axis=1)
+        self.assertTrue(np.allclose(D[2], [(8, 0), (9, 0)]))  # 2 px of the third dash on edge 0
+        self.assertTrue(np.allclose(D[3], [(9, 0), (9, 1)]))  # its other 2 px on edge 1
+        round_px = 2.0 * (9 + 9 + 9 * math.sqrt(2))
+        self.assertAlmostEqual(lengths.sum() * 2.0, round_px / 2, delta=4.0)   # half of it drawn
+        # per edge scale: edge 0 seen at 1 px/mm gets dashes twice as long in mm
+        D = geom.dash_polygon(np.array([(0, 0), (40, 0), (40, 40)], float), [1.0, 2.0, 2.0], 4.0, 4.0)
+        first = np.linalg.norm(D[0, 1] - D[0, 0])
+        self.assertAlmostEqual(first, 4.0)
+        # bounded: a huge scale gives fewer, longer dashes; nothing on degenerate input
+        self.assertLessEqual(len(geom.dash_polygon(sq, [1e9] * 4, 4.0, 4.0)), 4000 + 4)
+        self.assertEqual(len(geom.dash_polygon(sq, [0.0] * 4)), 0)
+        self.assertEqual(len(geom.dash_polygon(sq[:1], [1.0])), 0)
+        self.assertEqual(len(geom.dash_polygon(sq, [np.nan] * 4)), 0)
+
 
 class TestGeosFloatingPointFlags(unittest.TestCase):
     """GEOS can leave the processor's 'invalid' flag set after a NaN of its own, and

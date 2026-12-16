@@ -196,6 +196,8 @@ def main():
     if ONLY and os.path.exists(os.path.join(RAW, "meta.json")):
         meta.update(json.load(open(os.path.join(RAW, "meta.json"))))
     mw = Gui.getMainWindow()
+    Gui.activateWorkbench("PartWorkbench")      # 26.3's PartDesign shows a "Start Part" box in the view
+    pump(10)
 
     doc = App.newDocument("PillowBlock")
     parts = build(doc)
@@ -286,7 +288,7 @@ def main():
     hero_dir = (-1.0, 1.8, -0.9)
     camera(hero_dir)
     Gui.Selection.clearSelection()
-    s = S.Session.toggle()
+    s = S.Session.open()
     pump(6)
     toward = -np.array(hero_dir) / np.linalg.norm(hero_dir)
     tp = np.array((0, toward[1], toward[2]))
@@ -338,7 +340,9 @@ def main():
         camera(hero_dir, zoom=1.1)
         frame()
         mw.grab().save(os.path.join(RAW, "window.png"))
-        s.panel.grab().save(os.path.join(RAW, "panel.png"))
+        scroll = s.panel.widget()                  # down to the panel's last row, not the dock's end
+        h = min(s.panel.height(), scroll.y() + scroll.widget().sizeHint().height() + 2)
+        s.panel.grab(QtCore.QRect(0, 0, s.panel.width(), h)).save(os.path.join(RAW, "panel.png"))
         only_docks("panel")
         camera(hero_dir, zoom=1.15)
 
