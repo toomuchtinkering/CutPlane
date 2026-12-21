@@ -6,11 +6,32 @@ object):
 
     [0] CutPlaneRoot (separator, so nothing in it is clipped)
           excluded   parts that are not sectioned, drawn again unclipped
+          uncut      FreeCAD's controls (draggers, assembly joints), drawn again
+                     only where the section removes them: one piece per plane
+                     that is on, i clipped to the removed side of plane i and the
+                     kept side of the planes before it (A', A and B', A and B
+                     and C': disjoint, so nothing is drawn twice)
           caps       one separator per plane, clipped by the *other* planes
-          outline    plane outlines
-          handles    the gizmo (added by gizmo.py)
-    [1] CutPlaneClip (group, so the clip planes affect what follows)
-    [2...] FreeCAD's own nodes
+          tools      FreeCAD's SoSkipBoundingGroup: View > Fit all leaves it out
+            outline    plane outlines
+            handles    the gizmo (added by gizmo.py)
+    [1...] FreeCAD's own nodes: lights, dimensions, then
+    [i] 'GroupOnTop' (separator: what is drawn on top when selected)
+          [0] CutPlaneClip (the same group as below)
+          [1...] FreeCAD's
+    [j] 'EditingRoot' (separator: what FreeCAD shows for an edit)
+    [k] CutPlaneClip (group, so the clip planes affect what follows)
+    [k+1] 'ObjectGroup', the document's objects
+
+FreeCAD 1.1 and 26.3 build the selection root this way. The clip planes cut the
+objects and their on-top copies but not the editing root: the Transform tool's
+dragger stays whole and can be grabbed, and a sketch in edit is shown whole (as
+FreeCAD's own clipping plane does). Without an 'ObjectGroup' (another FreeCAD) the
+clip planes go right after CutPlaneRoot and cut everything. The controls among the
+objects (the Assembly workbench's move dragger in the active assembly's root, its joint
+markers) can't be taken out of the clip planes' reach, so 'uncut' draws them again where
+they are cut: on the kept side a click still reaches FreeCAD's own, on the removed side
+the copy, which is the same node and drags the same way.
 
 Coin keeps the side a clip plane's normal points to; the section normal
 points to the removed side, so the clip plane gets the negated normal.
@@ -19,7 +40,7 @@ points to the removed side, so the clip plane gets the negated normal.
 import numpy as np
 from pivy import coin
 
-from . import geom
+from . import geom, scene
 
 MAX_PLANES = 3
 # The cut-face outline is a strip of triangles inside the face (geom.outline_strip),
@@ -31,6 +52,21 @@ MAX_PLANES = 3
 FILL_OFFSET = (2.0, 1.0)            # (factor, units)
 STRIP_OFFSET = (-1.0, -1.0)
 OVERLAP_OFFSET = (-2.0, -1.0)
+
+
+def _skip_bounding_group():
+    """A group that FreeCAD's Fit all leaves out, as it does its axis cross: Gui::SoSkipBoundingGroup
+    in its default mode. Fit all sets the skip element; other bounding boxes, such as the one the
+    camera's near and far planes are fitted to, still include it. A plain group elsewhere."""
+    kind = coin.SoType.fromName("SoSkipBoundingGroup")
+    if not kind.isBad():
+        try:
+            node = kind.createInstance()
+            if node is not None and hasattr(node, "addChild"):
+                return node
+        except Exception:
+            pass
+    return coin.SoGroup()
 
 
 def _offset(factor_units):
@@ -278,20 +314,31 @@ class Renderer:
         self.root = coin.SoSeparator()
         self.root.setName("CutPlaneRoot")
         self.excluded = coin.SoSeparator()
+        self.uncut = coin.SoSeparator()
         self.caps_root = coin.SoSeparator()
         self.outline_root = coin.SoSeparator()
         self.handles = coin.SoSeparator()
-        for n in (self.excluded, self.caps_root, self.outline_root, self.handles):
+        tools = _skip_bounding_group()      # the frame and the handle: not part of the model
+        tools.addChild(self.outline_root)
+        tools.addChild(self.handles)
+        for n in (self.excluded, self.uncut, self.caps_root, tools):
             self.root.addChild(n)
 
         self.clip_group = coin.SoGroup()
         self.clip_group.setName("CutPlaneClip")
         self.clips = []
+        self.flipped = []                   # the same planes keeping the removed side
         for _ in range(MAX_PLANES):
             c = coin.SoClipPlane()
             c.on = False
             self.clips.append(c)
             self.clip_group.addChild(c)
+            f = coin.SoClipPlane()
+            f.on = False
+            self.flipped.append(f)
+        self.uncut_items = coin.SoGroup()   # shared by the pieces of 'uncut'
+        self._uncut_keys = None
+        self._pieces_on = None
 
         self.caps = []
         for _ in range(MAX_PLANES):
@@ -301,8 +348,11 @@ class Renderer:
 
         self._build_outline()
         self._excluded_keys = None
-        self.sel.insertChild(self.clip_group, 0)
-        self.sel.insertChild(self.root, 0)
+        self.attach()
+
+    def _on_top(self):
+        i = scene.named_child(self.sel, "GroupOnTop")
+        return self.sel.getChild(i) if i >= 0 else None
 
     def _build_outline(self):
         lm = coin.SoLightModel()
@@ -325,34 +375,64 @@ class Renderer:
 
     def remove(self):
         """Take the section out of the scene (also to hide it: attach puts it back)."""
-        for n in (self.root, self.clip_group):
+        for parent, n in ((self.sel, self.root), (self.sel, self.clip_group),
+                          (self._on_top(), self.clip_group)):
             try:
-                idx = self.sel.findChild(n)
+                idx = parent.findChild(n) if parent is not None else -1
                 if idx >= 0:
-                    self.sel.removeChild(idx)
+                    parent.removeChild(idx)
             except Exception:
                 pass
 
     def attach(self):
-        for n in (self.clip_group, self.root):      # as in __init__: root first, then the clips
-            if self.sel.findChild(n) < 0:
-                self.sel.insertChild(n, 0)
+        """Put the section into the scene (see the module notes for where)."""
+        if self.sel.findChild(self.root) < 0:
+            self.sel.insertChild(self.root, 0)
+        if self.sel.findChild(self.clip_group) >= 0:
+            return
+        objects = scene.named_child(self.sel, "ObjectGroup")
+        if objects < 0:
+            self.sel.insertChild(self.clip_group, self.sel.findChild(self.root) + 1)
+            return
+        self.sel.insertChild(self.clip_group, objects)
+        top = self._on_top()
+        if top is not None and self.sel.findChild(top) < objects and top.findChild(self.clip_group) < 0:
+            top.insertChild(self.clip_group, 0)
 
     # -- clip planes -------------------------------------------------------
     def set_planes(self, planes, slack):
         """planes: objects with origin, n and enabled. slack moves each plane a hair to the
         removed side. A plane that is off clips nothing and has no cap."""
         on = [k < len(planes) and getattr(planes[k], "enabled", True) for k in range(len(self.clips))]
-        for k, c in enumerate(self.clips):
+        for k, (c, f) in enumerate(zip(self.clips, self.flipped)):
             if on[k]:
                 p = planes[k]
                 d = float(np.dot(p.n, p.origin)) + slack
-                c.plane.setValue(coin.SbPlane(_sbvec(-p.n), -d))
+                c.plane.setValue(coin.SbPlane(_sbvec(-p.n), -d))        # keeps n.x <= d
+                f.plane.setValue(coin.SbPlane(_sbvec(p.n), d))          # keeps n.x >= d
             c.on = on[k]
+            f.on = on[k]
         for k, pc in enumerate(self.caps):
             pc.set_clips([self.clips[j] for j in range(len(self.clips)) if j != k and on[j]])
             if not on[k]:
                 pc.clear()
+        self._set_pieces([k for k in range(len(self.clips)) if on[k]])
+
+    def _set_pieces(self, on):
+        """The removed region, the union of the planes' removed sides, as disjoint pieces:
+        piece i keeps the removed side of plane on[i] and the kept side of the planes before."""
+        on = tuple(on)
+        if on == self._pieces_on:
+            return
+        self._pieces_on = on
+        self.uncut.removeAllChildren()
+        for i, k in enumerate(on):
+            piece = coin.SoSeparator()
+            for j in on[:i]:
+                piece.addChild(self.clips[j])
+            piece.addChild(self.flipped[k])
+            piece.addChild(self.uncut_items)
+            self.uncut.addChild(piece)
 
     # -- outlines of the planes --------------------------------------------
     def set_frame(self, dashes):
@@ -367,6 +447,23 @@ class Renderer:
         else:
             self.outline_coords.point.setNum(0)
             self.outline_lines.numVertices.setNum(0)
+
+    # -- what is not cut ------------------------------------------------------
+    def set_uncut(self, items):
+        """items: [(key, node, 4x4 matrix)] (scene.SceneMeshes.controls), drawn again where
+        the section removes them."""
+        keys = tuple((k, tuple(np.round(M, 9).reshape(-1))) for k, _, M in items)
+        if keys == self._uncut_keys:
+            return
+        self._uncut_keys = keys
+        self.uncut_items.removeAllChildren()
+        for _key, node, M in items:
+            sep = coin.SoSeparator()
+            mt = coin.SoMatrixTransform()
+            mt.matrix.setValue(coin.SbMatrix(*[float(x) for x in M.T.reshape(-1)]))
+            sep.addChild(mt)
+            sep.addChild(node)
+            self.uncut_items.addChild(sep)
 
     # -- excluded parts ------------------------------------------------------
     def set_excluded(self, items):

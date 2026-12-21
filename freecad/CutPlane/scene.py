@@ -23,6 +23,9 @@ CONTAINERS = {
 }
 
 
+SWITCH_ALL = getattr(coin, "SO_SWITCH_ALL", -3)
+
+
 def ptr(node):
     return int(node.this)
 
@@ -41,6 +44,28 @@ def selection_root(view):
     sa.apply(root)
     path = sa.getPath()
     return path.getTail() if path is not None else root
+
+
+def named_child(node, name):
+    """Index of node's direct child called name, or -1. FreeCAD's selection root holds, in
+    1.1 and 26.3: ..., 'RootDimensions', 'GroupOnTop', 'EditingRoot', 'ObjectGroup' (the
+    document's objects)."""
+    try:
+        for i in range(node.getNumChildren()):
+            nm = node.getChild(i).getName()
+            if (nm.getString() if hasattr(nm, "getString") else str(nm)) == name:
+                return i
+    except Exception:
+        pass
+    return -1
+
+
+def editing_root(view):
+    """FreeCAD's 'EditingRoot': what it shows for an edit, such as the Transform tool's
+    dragger or a sketch in edit. None if this FreeCAD has none."""
+    sel = selection_root(view)
+    i = named_child(sel, "EditingRoot")
+    return sel.getChild(i) if i >= 0 else None
 
 
 class PartInfo:
@@ -253,6 +278,83 @@ class SceneMeshes:
         if fallback is not None and fallback.diffuseColor.getNum():
             return _color_of(fallback.diffuseColor[0])
         return (0.8, 0.8, 0.8)
+
+    # -- what the section must not cut ----------------------------------------
+    def controls(self):
+        """[(key, node, 4x4 matrix)]: what the clip planes reach that is a control and not
+        model, so the section must not cut it (see uncut in render.py), each with the world
+        matrix in effect where it is drawn: FreeCAD's draggers among the objects, the
+        Assembly workbench's joints, and whatever the selection root holds after
+        'ObjectGroup' (a measurement's nodes). Left out: what a switch above it hides
+        (FreeCAD reports such visibility changes, and the scene is read again)."""
+        i = named_child(self.root, "ObjectGroup")
+        if i < 0:
+            return []
+        objects = self.root.getChild(i)
+        items = []
+        kind = coin.SoType.fromName("SoDragger")
+        if not kind.isBad():
+            # the Assembly workbench puts its move dragger, alone in a switch, at the top of the
+            # active assembly's root: the switch comes instead, so that the copy shows exactly
+            # when FreeCAD shows the dragger
+            for path in self._search(objects, kind):
+                n = path.getLength()
+                parent = path.getNode(n - 2) if n >= 2 else None
+                lone = parent is not None and parent.isOfType(coin.SoSwitch.getClassTypeId()) \
+                    and parent.getNumChildren() == 1
+                self._add_shown(items, path, n - 2 if lone else n - 1)
+        # a joint's markers (and a grounded joint's padlock) are switches in its own root:
+        # the root comes, with its display mode switch, so that hiding the joint hides the copy
+        joints = {p: o for p, o in self._object_roots().items() if self._is_joint(o)}
+        for kind in {o.ViewObject.RootNode.getTypeId().getName().getString() for o in joints.values()}:
+            for path in self._search(objects, coin.SoType.fromName(kind)):
+                if ptr(path.getTail()) in joints:
+                    self._add_shown(items, path, path.getLength() - 1)
+        # Whatever FreeCAD puts into the selection root *after* 'ObjectGroup' is behind the
+        # clip planes too, because a clip plane reaches every sibling that follows it and
+        # 'ObjectGroup' is a plain group, which contains nothing. A measurement's nodes go
+        # there, one SoFCSelectionRoot per measurement. They are taken by position, not by
+        # name or type: a FreeCAD that puts something else there is covered as well, and one
+        # that puts nothing there gives an empty list and changes nothing. The matrix in
+        # effect at that level is the identity.
+        for j in range(i + 1, self.root.getNumChildren()):
+            node = self.root.getChild(j)
+            if ptr(node) not in self.skip:
+                items.append((ptr(node), node, np.eye(4)))
+        return items
+
+    @staticmethod
+    def _is_joint(obj):
+        """What the Assembly workbench takes for a joint (ViewProviderAssembly does the same)."""
+        try:
+            return "JointType" in obj.PropertiesList or "ObjectToGround" in obj.PropertiesList
+        except Exception:
+            return False
+
+    @staticmethod
+    def _search(node, kind):
+        sa = coin.SoSearchAction()
+        sa.setType(kind, True)
+        sa.setInterest(coin.SoSearchAction.ALL)
+        sa.setSearchingAll(True)            # also in switches that are off: checked in _add_shown
+        sa.apply(node)
+        paths = sa.getPaths()
+        return [paths[k].copy() for k in range(paths.getLength())]
+
+    def _add_shown(self, items, path, top):
+        """Add path's node at index top, with its matrix, unless a switch above it hides it."""
+        switch = coin.SoSwitch.getClassTypeId()
+        for j in range(top):
+            node = path.getNode(j)
+            if node.isOfType(switch):
+                w = node.whichChild.getValue()
+                if w != SWITCH_ALL and w != path.getIndex(j + 1):
+                    return
+        vpr = self.view.getViewer().getSoRenderManager().getViewportRegion()
+        gm = coin.SoGetMatrixAction(vpr)
+        gm.apply(path.copy(0, top + 1))             # everything before the node
+        node = path.getNode(top)
+        items.append((ptr(node), node, np.array(gm.getMatrix().getValue(), dtype=float).T))
 
     def part_parent_matrix(self, info):
         """4x4 world matrix in effect where a part's node is drawn (to draw the node elsewhere).

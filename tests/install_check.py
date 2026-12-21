@@ -42,16 +42,26 @@ try:
         except Exception as e:
             out("  (could not activate %s: %s)" % (wb, e)); continue
         pump()
-        texts = []
+        # The View menu is found by what it holds, not by its text: FreeCAD translates its
+        # menus, so on a German FreeCAD the menu bar reads "Datei, Bearbeiten, Ansicht, ...".
+        # Its entries are read in the same pass: on 1.1.4 a QMenu kept from one statement to
+        # the next was already deleted, FreeCAD having rebuilt the menu bar meanwhile.
+        names = []
         for m in mw.menuBar().actions():
-            if m.menu() is not None:
-                texts += [(m.text().replace("&", ""), a.text().replace("&", "")) for a in m.menu().actions()]
-        view_menu = [t for m, t in texts if m == "View"]
-        ours = [t for t in view_menu if t.endswith("section view") or t == "Section view"]
-        check(ours == ["Section view", "Toggle section view", "Remove section view"],
+            sub = m.menu()
+            if sub is None:
+                continue
+            try:
+                entries = [a.objectName() for a in sub.actions()]
+            except RuntimeError:                # that menu went while we were reading it
+                continue
+            if "Std_ToggleClipPlane" in entries:
+                names = entries
+                break
+        check(bool(names), "%s: a menu holds Std_ToggleClipPlane" % wb)
+        ours = [n for n in names if n.startswith("CutPlane_")]
+        check(ours == ["CutPlane_SectionView", "CutPlane_ToggleSection", "CutPlane_RemoveSection"],
               "%s: View menu has Section view, Toggle, Remove, in that order (%s)" % (wb, ours))
-        names = [a.objectName() for m in mw.menuBar().actions() if m.menu() is not None
-                 and m.text().replace("&", "") == "View" for a in m.menu().actions()]
         i = names.index("CutPlane_SectionView") if "CutPlane_SectionView" in names else -1
         check(i > 0 and names[i - 1] == "Std_ToggleClipPlane",       # its text changed in 26.3
               "%s: right after Std_ToggleClipPlane (%s)" % (wb, names[i - 1] if i > 0 else None))
