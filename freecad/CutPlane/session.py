@@ -9,12 +9,13 @@ import math
 import time
 
 import numpy as np
+from pivy import coin
 from PySide import QtCore, QtGui
 
 import FreeCAD as App
 import FreeCADGui as Gui
 
-from . import geom, gizmo, prefs, reference, render, scene
+from . import geom, gizmo, prefs, reference, render, report, scene
 from .prefs import PARAMS
 
 HATCH_ANGLES = (45.0, 135.0, 15.0, 105.0, 75.0, 165.0)
@@ -125,8 +126,8 @@ class _ParamObserver:
     def onChange(self, _grp, name):
         try:
             self.s.on_param(name)
-        except Exception as e:
-            App.Console.PrintError("CutPlane settings: %s\n" % e)
+        except Exception:
+            report.error("settings")
 
 
 class _SelectionObserver:
@@ -165,6 +166,15 @@ class _GuiObserver:
     def slotChangedObject(self, vp, prop):
         self.s.mark_dirty()
 
+    def slotInEdit(self, vp):
+        self.s.watch_edit(vp)
+        QtCore.QTimer.singleShot(0, self.s.refresh_uncut)      # an active assembly's dragger
+
+    def slotResetEdit(self, vp):
+        self.s.watch_edit(None)
+        self.s.mark_dirty()
+        QtCore.QTimer.singleShot(0, self.s.refresh_uncut)      # its dragger leaves the scene
+
 
 # ----------------------------------------------------------------------
 # Session
@@ -183,6 +193,16 @@ def _same_view(a, b):
         return a.graphicsView() is b.graphicsView()
     except Exception:
         return False
+
+
+def _curve(edge):
+    """The edge's curve, or None. Edge.Curve raises TypeError ("undefined curve type") for
+    an edge without a 3D curve, such as the poles of a sphere or the apex of a cone; the
+    face under the cursor during a drag can have one."""
+    try:
+        return None if edge.Degenerated else edge.Curve
+    except Exception:
+        return None
 
 
 def _sync_commands():
@@ -296,7 +316,10 @@ class Session:
         self._pick_pending = False
 
         self.renderer = render.Renderer(scene.selection_root(view))
-        self.scene = scene.SceneMeshes(view, skip_nodes=[self.renderer.root])
+        # what FreeCAD shows for an edit (a sketch in edit) is not cut, so it gets no cap
+        er = scene.editing_root(view)
+        self.scene = scene.SceneMeshes(view, skip_nodes=[self.renderer.root] + ([er] if er else []))
+        self._edit_sensor = coin.SoNodeSensor(lambda *_a: self.mark_dirty(), None)
         self.gizmo = gizmo.Gizmo(self, view, self.renderer.handles)
 
         self.timer = QtCore.QTimer()
@@ -310,6 +333,7 @@ class Session:
         Gui.Selection.addObserver(self._sel_obs)
         App.addDocumentObserver(self._app_obs)
         Gui.addDocumentObserver(self._gui_obs)
+        self.watch_edit(self.gdoc.getInEdit())
         self._params = prefs.params()
         self._param_obs = _ParamObserver(self)
         self._params.Attach(self._param_obs)
@@ -364,7 +388,9 @@ class Session:
                    lambda: Gui.Selection.removeObserver(self._sel_obs),
                    lambda: App.removeDocumentObserver(self._app_obs),
                    lambda: Gui.removeDocumentObserver(self._gui_obs),
-                   self.timer.stop, self.gizmo.remove, self.renderer.remove, self.panel.dispose):
+                   self._edit_sensor.detach,
+                   self.timer.stop, self.gizmo.remove, self.renderer.remove, self.panel.dispose,
+                   report.flush):
             try:
                 fn()
             except Exception:
@@ -377,6 +403,7 @@ class Session:
                    lambda: Gui.Selection.removeObserver(self._sel_obs),
                    lambda: App.removeDocumentObserver(self._app_obs),
                    lambda: Gui.removeDocumentObserver(self._gui_obs),
+                   self._edit_sensor.detach,
                    self.timer.stop, self.panel.dispose):
             try:
                 fn()
@@ -435,6 +462,7 @@ class Session:
         self.cut_keys = {}
         self.scene_dirty = True
         self.renderer.set_excluded([])
+        self.renderer.set_uncut([])
         for pc in self.renderer.caps:
             pc.clear()
 
@@ -484,6 +512,25 @@ class Session:
         if self.shown:
             self._schedule(IDLE_INTERVAL_MS)
 
+    def watch_edit(self, vp):
+        """Follow the object FreeCAD is editing in this document. A drag of the Transform
+        tool's dragger moves it by the transform node at the top of its display and sets its
+        Placement only on release, so no document change tells of the move: a sensor on that
+        node does. Only on that node: on the whole display it would also fire for every
+        preselection highlight, and an active assembly is in edit all the time."""
+        self._edit_sensor.detach()
+        try:
+            obj = getattr(vp, "Object", None)           # FreeCAD 1.1's assembly has none
+            if vp is None or (obj is not None and obj.Document.Name != self.doc_name):
+                return
+            root, kind = vp.RootNode, coin.SoTransform.getClassTypeId()
+            for i in range(root.getNumChildren()):
+                if root.getChild(i).isOfType(kind):
+                    self._edit_sensor.attach(root.getChild(i))
+                    return
+        except Exception:
+            pass
+
     def _harvest(self):
         t0 = time.perf_counter()
         self.instances, self.parts = self.scene.harvest()
@@ -492,11 +539,22 @@ class Session:
             self.hi = np.max([i.hi for i in self.instances], axis=0)
             self.diag = max(float(np.linalg.norm(self.hi - self.lo)), 1e-6)
         self.scene_dirty = False
+        self.refresh_uncut()
         self._tol_cache = {}
         self._cap_cache.clear()        # outlines are keyed by geometry, but parts may have moved
         self._hatch_cache.clear()
         self._strip_cache.clear()
         self.harvest_ms = (time.perf_counter() - t0) * 1e3
+
+    def refresh_uncut(self):
+        """Draw the controls among the objects (draggers, assembly joints) again where the
+        section removes them: they are not model."""
+        if self.closed or not self.shown:
+            return
+        try:
+            self.renderer.set_uncut(self.scene.controls())
+        except Exception:
+            report.error("controls")
 
     def _apply_filters(self):
         keys = set(self.parts)
@@ -647,7 +705,10 @@ class Session:
             info = None
         if not info:
             return None
-        cands = self._snap_candidates(info)
+        try:
+            cands = self._snap_candidates(info)
+        except Exception:               # a shape we cannot read gives no snap; the drag goes on
+            cands = None
         if not cands:
             return None
         g = self.gizmo
@@ -686,18 +747,20 @@ class Session:
         elif elem.startswith("Edge") and shape.Edges:
             e = shape.Edges[0]
             out = [vec(v.Point) for v in e.Vertexes]
+            curve = _curve(e)
             try:
-                out.append(vec(e.valueAt(0.5 * (e.FirstParameter + e.LastParameter))))
-                if hasattr(e.Curve, "Center"):
-                    out.append(vec(e.Curve.Center))
+                if not e.Degenerated:
+                    out.append(vec(e.valueAt(0.5 * (e.FirstParameter + e.LastParameter))))
+                if hasattr(curve, "Center"):
+                    out.append(vec(curve.Center))
             except Exception:
                 pass
         elif elem.startswith("Face") and shape.Faces:
             f = shape.Faces[0]
             for e in f.Edges:
-                c = getattr(e.Curve, "Center", None)
-                if c is not None and type(e.Curve).__name__ in ("Circle", "ArcOfCircle"):
-                    out.append(vec(c))
+                curve = _curve(e)
+                if type(curve).__name__ in ("Circle", "ArcOfCircle"):
+                    out.append(vec(curve.Center))
             out += [vec(v.Point) for v in f.Vertexes]
         return out
 
@@ -947,9 +1010,8 @@ class Session:
                 if k == self.active:
                     status.insert(0, "%d part%s cut" % (len(keys), "" if len(keys) == 1 else "s"))
             self.status = " · ".join(status)
-        except Exception as e:
-            import traceback
-            App.Console.PrintError("CutPlane: %s\n%s" % (e, traceback.format_exc()))
+        except Exception:
+            report.error("update")
         self.last_update_ms = (time.perf_counter() - t0) * 1e3
         self.panel.refresh_status()
 

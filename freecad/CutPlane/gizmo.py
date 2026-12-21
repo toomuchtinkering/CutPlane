@@ -39,7 +39,7 @@ from PySide import QtCore, QtGui
 
 import FreeCAD as App
 
-from . import geom, prefs
+from . import geom, prefs, report
 
 # Geometry in screen pixels. The stem is the "Handle length" preference; balls
 # and arrows are drawn for BALL_R and scaled to the "Ball size" preference. The
@@ -188,8 +188,8 @@ class _Filter(QtCore.QObject):
     def eventFilter(self, obj, ev):
         try:
             return bool(self.gizmo.handle_event(obj, ev))
-        except Exception as e:                      # never break the 3D view
-            App.Console.PrintError("CutPlane handles: %s\n" % e)
+        except Exception:                           # never break the 3D view
+            report.error("handles")
             return False
 
 

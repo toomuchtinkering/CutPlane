@@ -77,6 +77,15 @@ def main():
     check(os.path.realpath(freecad.CutPlane.__file__).startswith(os.path.realpath(ROOT) + os.sep),
           "testing this working copy (%s)" % os.path.realpath(freecad.CutPlane.__file__))
     mw = Gui.getMainWindow()
+    # Everything printed while this suite runs is read at the end: section 13 plants errors
+    # of ours on purpose, and apart from that window nothing of ours may appear. FreeCAD
+    # says a few things of its own, which are printed with its name on them.
+    report_view = mw.findChild(QtGui.QTextEdit, "Report view")
+
+    def report_text():
+        return report_view.toPlainText() if report_view is not None else ""
+    rv_mark = len(report_text())
+    plant_window = []
 
     doc = App.newDocument("CutTest")
     box = Part.makeBox(40, 30, 20)
@@ -901,6 +910,616 @@ def main():
     docks = [d for d in Gui.getMainWindow().findChildren(QtGui.QDockWidget)
              if d.objectName() == "CutPlaneSectionPanel" and d.isVisible()]
     check(not docks, "panel gone with the document")
+
+    # 12. a forum report (2026-12-19): a whole sphere under the handle; the Transform tool -------
+    doc3 = App.newDocument("CutForum")
+    tor = doc3.addObject("Part::Torus", "Torus")
+    tor.Radius1, tor.Radius2 = 30, 6
+    sph = doc3.addObject("Part::Sphere", "Sphere")
+    sph.Radius = 12
+    doc3.recompute()
+    pump(10)
+    # not Gui.ActiveDocument.ActiveView: just after closing documents it can still be a closed
+    # document's view, whose widgets are being deleted
+    view3 = Gui.getDocument(doc3.Name).mdiViewsOfType("Gui::View3DInventor")[0]
+    w = view3.graphicsView()
+    while w is not None and not isinstance(w, QtGui.QMdiSubWindow):
+        w = w.parentWidget()
+    if w is not None:
+        mw.findChild(QtGui.QMdiArea).setActiveSubWindow(w)
+        pump(10)
+    view3.getCameraNode().orientation.setValue(coin.SbRotation(0.424708, 0.17592, 0.339851, 0.820473))
+    pump(4)
+    view3.fitAll()
+    pump(10)
+    s5 = S.Session.open()
+    pump()
+    s5.default_plane("front")
+    tor_key, sph_key = (doc3.Name, "Torus"), (doc3.Name, "Sphere")
+    s5.include = [tor_key]                             # only the torus is cut, the sphere stays whole
+    s5._apply_filters()
+    s5.plane_changed()
+    s5._update_caps()
+    pump()
+    g5 = s5.gizmo
+    vp5 = g5.widget
+    p5 = s5.planes[0]
+
+    def send5(kind, x, y, buttons, button=QtCore.Qt.NoButton):
+        pos = QtCore.QPointF(x, y)
+        QtGui.QApplication.sendEvent(vp5, QtGui.QMouseEvent(kind, pos, vp5.mapToGlobal(pos.toPoint()),
+                                                            button, buttons, QtCore.Qt.NoModifier))
+
+    def over(x, y):
+        dpr = vp5.devicePixelRatioF()
+        info = view3.getObjectInfo((int(x * dpr), int((vp5.height() - 1 - y) * dpr)))
+        return info.get("Object") if info else None
+
+    # drag the grey ball back across the sphere, snapping on (no Ctrl): a sphere's poles are
+    # edges without a curve, and reading them stopped every mouse move
+    errors = []
+    handle_event = g5.handle_event
+
+    def spy(obj, ev):
+        try:
+            return handle_event(obj, ev)
+        except Exception as e:
+            errors.append(repr(e))
+            raise
+    g5.handle_event = spy
+    head0, n0 = g5.head_point(), p5.n.copy()
+    D = 0.6 * float(np.linalg.norm(head0 - p5.origin)) + 12.0     # past the sphere's centre
+    a, b = g5.to_screen(head0), g5.to_screen(head0 - n0 * D)
+    send5(QtCore.QEvent.MouseMove, a[0], a[1], NB)
+    send5(QtCore.QEvent.MouseButtonPress, a[0], a[1], L, L)
+    offsets, on_sphere = [], []
+    for t in np.linspace(0, 1, 16)[1:]:
+        q = a + (b - a) * t
+        if over(q[0], q[1]) == "Sphere":
+            on_sphere.append(q)
+        send5(QtCore.QEvent.MouseMove, q[0], q[1], L)
+        pump(1)
+        offsets.append(round(p5.offset(), 3))
+    send5(QtCore.QEvent.MouseButtonRelease, b[0], b[1], NB, L)
+    pump()
+    del g5.handle_event
+    check(len(on_sphere) >= 3, "the drag passes over the whole sphere (%d of 15 steps)" % len(on_sphere))
+    check(not errors, "no handle errors over the sphere (%s)" % (errors[:1],))
+    check(abs(p5.offset() + D) < 0.5, "the plane follows the ball back to %.1f (got %.3f; on the way %s)"
+          % (-D, p5.offset(), offsets))
+    snap_errors = []
+    for q in on_sphere:
+        try:
+            s5.inference_point(q[0], q[1], vp5)
+        except Exception as e:
+            snap_errors.append(repr(e))
+    check(on_sphere and not snap_errors, "snapping over the sphere raises nothing (%s)" % snap_errors[:1])
+    p5.set_offset(0.0)
+    s5.include = []                                    # cut both
+    s5._apply_filters()
+    s5.plane_changed()
+    s5.show_panel(False)                               # no handle in the way of FreeCAD's dragger
+    s5._update_caps()
+    pump()
+
+    # the clip planes cut the objects, not what FreeCAD shows for an edit
+    sel5 = SC.selection_root(view3)
+    names5 = [sel5.getChild(i).getName() for i in range(sel5.getNumChildren())]
+    names5 = [nm.getString() if hasattr(nm, "getString") else str(nm) for nm in names5]
+    er_i, og_i = names5.index("EditingRoot"), names5.index("ObjectGroup")
+    clip_i = sel5.findChild(s5.renderer.clip_group)
+    on_top = sel5.getChild(names5.index("GroupOnTop"))
+    check(0 <= er_i < clip_i == og_i - 1, "clip planes after FreeCAD's editing root, just before its objects "
+          "(editing root %d, clips %d, objects %d)" % (er_i, clip_i, og_i))
+    check(on_top.findChild(s5.renderer.clip_group) == 0, "and first in FreeCAD's group of what is drawn on top")
+    Gui.ActiveDocument.setEdit(sph.Name, 1)            # Transform, as from the context menu
+    pump(10)
+    sensor = getattr(s5, "_edit_sensor", None)
+    sensor_node = sensor.getAttachedNode() if sensor is not None else None
+    sph_root = sph.ViewObject.RootNode
+    xf = next(sph_root.getChild(i) for i in range(sph_root.getNumChildren())
+              if sph_root.getChild(i).isOfType(coin.SoTransform.getClassTypeId()))
+    check(sensor_node is not None and int(sensor_node.this) == int(xf.this),
+          "the section watches the transform of the object in edit")
+    rm = view3.getViewer().getSoRenderManager()
+    dragger_t = coin.SoType.fromName("SoDragger")
+
+    def pick(x, y, every=False):
+        """For each point the ray picks (the nearest only, unless every): is it on the dragger.
+        The paths belong to the action: read them before it goes."""
+        rp = coin.SoRayPickAction(rm.getViewportRegion())
+        rp.setPoint(coin.SbVec2s(int(x), int(vp5.height() - 1 - y)))
+        rp.setRadius(1)
+        rp.setPickAll(every)
+        rp.apply(rm.getSceneGraph())
+        pps = rp.getPickedPointList()
+        hits = []
+        for i in range(pps.getLength()):
+            path = pps[i].getPath()
+            hits.append(any(path.getNode(k).isOfType(dragger_t) for k in range(path.getLength())))
+        return hits
+    c5 = g5.to_screen(np.zeros(3))
+    grid = [(c5[0] + dx, c5[1] + dy) for dy in range(-150, 151, 10) for dx in range(-150, 151, 10)]
+    hits_cut = sum(any(pick(x, y, True)) for x, y in grid)
+    s5.set_shown(False)
+    pump(4)
+    hits_whole = sum(any(pick(x, y, True)) for x, y in grid)
+    s5.set_shown(True)
+    s5.show_panel(False)
+    s5._update_caps()
+    pump(4)
+    check(hits_whole > 20 and hits_cut >= hits_whole,
+          "the Transform dragger is not cut: %d pixels reach it with the section, %d without"
+          % (hits_cut, hits_whole))
+    shot_img = view3.getViewer().grabFramebuffer()
+    shot_img.save(os.path.join(OUT, "12_transform_dragger.png"))
+
+    # a real drag of the dragger moves the sphere's display only; the cut follows at once
+    grab = next(((x, y) for x, y in grid if pick(x, y)[:1] == [True]), None)
+    check(grab is not None, "a pixel where the dragger is in front")
+    if grab is not None:
+        pl0 = App.Placement(sph.Placement)
+
+        def sphere_matrix():                           # where the section has the sphere
+            m = [i.M for i in s5.instances if i.part == sph_key]
+            return m[0].copy() if m else None
+
+        def shown_matrix():                            # where FreeCAD draws it
+            gm = coin.SoGetMatrixAction(rm.getViewportRegion())
+            gm.apply(xf)
+            return np.array(gm.getMatrix().getValue(), dtype=float).T
+        cap_before = s5.renderer.caps[0].fill_coords.point.getNum()
+        send5(QtCore.QEvent.MouseMove, grab[0], grab[1], NB)
+        pump(2)
+        send5(QtCore.QEvent.MouseButtonPress, grab[0], grab[1], L, L)
+        pump(2)
+        for k in range(1, 11):
+            send5(QtCore.QEvent.MouseMove, grab[0] + 5 * k, grab[1] + 4 * k, L)
+            pump(1)
+        pump(8)                                        # the sensor, then the update timer
+        moved, during = shown_matrix(), sphere_matrix()
+        check(sph.Placement.isSame(pl0, 1e-9) and not np.allclose(moved, np.eye(4), atol=1e-3),
+              "during the drag the sphere's display moves, its Placement not yet (shift %s)"
+              % moved[:3, 3].round(2))
+        check(during is not None and np.allclose(during, moved, atol=1e-4),
+              "the cut follows the sphere during the drag")
+        check(cap_before > 0 and s5.renderer.caps[0].fill_coords.point.getNum() > 0, "caps drawn during the drag")
+        send5(QtCore.QEvent.MouseButtonRelease, grab[0] + 50, grab[1] + 40, NB, L)
+        pump(8)
+    Gui.ActiveDocument.resetEdit()
+    pump(10)
+    check(sensor is not None and sensor.getAttachedNode() is None, "the watch ends with the edit")
+    if grab is not None:
+        s5._update_caps()
+        placed = np.array(sph.Placement.toMatrix().A, dtype=float).reshape(4, 4)
+        check(not sph.Placement.isSame(pl0, 1e-9) and np.allclose(sphere_matrix(), placed, atol=1e-4),
+              "after the release the Placement is set and the cut stays with the sphere")
+
+    # a selected object drawn on top (in FreeCAD's 'GroupOnTop', before the clip planes) stays cut
+    def frame():
+        pump(6)
+        img = view3.getViewer().grabFramebuffer().convertToFormat(QtGui.QImage.Format_RGB888)
+        arr = np.frombuffer(img.constBits(), np.uint8, count=img.sizeInBytes())
+        return arr.reshape(img.height(), img.bytesPerLine())[:, :3 * img.width()] \
+            .reshape(img.height(), img.width(), 3).astype(int)
+
+    def highlighted():
+        """Pixels that change when the torus is selected (whatever the selection colour)."""
+        Gui.Selection.clearSelection()
+        before = frame()
+        Gui.Selection.addSelection(doc3.Name, "Torus")
+        after = frame()
+        Gui.Selection.clearSelection()
+        return int((np.abs(after - before).max(axis=2) > 30).sum())
+    tor.ViewObject.OnTopWhenSelected = "Enabled"
+    s5._update_caps()
+    lit_cut = highlighted()
+    s5.set_shown(False)
+    lit_whole = highlighted()
+    s5.set_shown(True)
+    s5._update_caps()
+    pump(4)
+    check(lit_whole > 1000 and lit_cut < 0.8 * lit_whole,
+          "a selected torus shown on top stays cut (%d pixels highlighted, %d without the section)"
+          % (lit_cut, lit_whole))
+
+    # an active assembly stays in edit: moving the mouse over its parts (preselection
+    # highlights) must not make the section read the scene again
+    asm5 = doc3.addObject("Assembly::AssemblyObject", "Assembly")
+    asm5.addObject(tor)
+    asm5.addObject(sph)
+    doc3.recompute()
+    Gui.ActiveDocument.setEdit(asm5.Name)
+    pump(10)
+    s5._update_caps()
+    pump(10)
+    harvests, presel = [], set()
+    real_harvest = s5._harvest
+    s5._harvest = lambda: (harvests.append(1), real_harvest())
+
+    class Presel:
+        def setPreselection(self, _doc, obj, _sub):
+            presel.add(obj)
+    presel_obs = Presel()
+    Gui.Selection.addObserver(presel_obs)
+    W5, H5 = vp5.width(), vp5.height()
+    for k in range(60):
+        send5(QtCore.QEvent.MouseMove, W5 * (0.2 + 0.6 * k / 59), H5 * (0.35 + 0.3 * ((k * 7) % 11) / 10), NB)
+        pump(1)
+    pump(10)
+    Gui.Selection.removeObserver(presel_obs)
+    del s5._harvest
+    in_edit = Gui.ActiveDocument.getInEdit()
+    in_edit = getattr(getattr(in_edit, "Object", None), "Name", None) or type(in_edit).__name__
+    check("Assembly" in in_edit and presel >= {"Torus", "Sphere"},
+          "the mouse went over both parts of the active assembly (%s, %s)" % (in_edit, sorted(presel)))
+    check(not harvests, "hovering in an active assembly reads nothing again (%d reads)" % len(harvests))
+
+    # the assembly's move dragger (one part selected) sits in the assembly's root, among the
+    # objects, so the clip planes cut it; where they do, a copy takes its place and its clicks
+    from freecad.CutPlane import reference as RF
+    Gui.Selection.clearSelection()
+    Gui.Selection.addSelection(doc3.Name, asm5.Name, "Sphere.")
+    pump(10)
+    items = s5.scene.controls()                        # no joints here: the dragger only
+    check(len(items) == 1 and s5.renderer.uncut_items.getNumChildren() == 1,
+          "the assembly's move dragger is found and drawn again (%d found, %d drawn)"
+          % (len(items), s5.renderer.uncut_items.getNumChildren()))
+    if items:
+        dnode = items[0][1]
+        drg5 = dnode.getChild(0) if dnode.isOfType(coin.SoSwitch.getClassTypeId()) else dnode
+        dc = np.array(drg5.translation.getValue().getValue(), dtype=float)
+        s5.set_reference(RF.Reference(dc, (1, 0, 0), None, "test", "default plane"))
+        s5.show_panel(False)
+        s5._update_caps()
+        pump(6)
+        pd = s5.planes[0]
+        cutroot = s5.renderer.root
+        dsc = g5.to_screen(dc)
+        dgrid = [(int(dsc[0] + dx), int(dsc[1] + dy)) for dy in range(-150, 151, 5) for dx in range(-150, 151, 5)]
+
+        def dragger_hits():
+            """(x, y, through the copy, removed side) of the pixels whose nearest pick is the dragger."""
+            hits = []
+            for x, y in dgrid:
+                rp = coin.SoRayPickAction(rm.getViewportRegion())
+                rp.setPoint(coin.SbVec2s(int(x), int(vp5.height() - 1 - y)))
+                rp.setRadius(1)
+                rp.apply(rm.getSceneGraph())
+                pp = rp.getPickedPoint()
+                if pp is None:
+                    continue
+                path = pp.getPath()
+                nodes = [path.getNode(k) for k in range(path.getLength())]
+                if any(n.isOfType(dragger_t) for n in nodes):
+                    q = np.array(pp.getPoint().getValue(), dtype=float)
+                    hits.append((x, y, any(int(n.this) == int(cutroot.this) for n in nodes),
+                                 float(pd.n @ (q - pd.origin)) > 1e-6))
+            return hits
+        s5.set_shown(False)
+        pump(4)
+        whole = dragger_hits()
+        s5.set_shown(True)
+        s5.show_panel(False)
+        s5._update_caps()
+        pump(6)
+        cut = dragger_hits()
+        removed = [h for h in cut if h[3]]
+        kept = [h for h in cut if not h[3]]
+        check(len(whole) > 100 and abs(len(cut) - len(whole)) <= 3,
+              "the dragger is whole under the section (%d pixels, %d without the section)" % (len(cut), len(whole)))
+        check(len(removed) > 50 and all(h[2] for h in removed) and not any(h[2] for h in kept),
+              "the copy takes the removed side (%d of %d), FreeCAD's own the kept side (%d of %d)"
+              % (sum(1 for h in removed if h[2]), len(removed), sum(1 for h in kept if not h[2]), len(kept)))
+        rs = {(h[0], h[1]) for h in removed}
+        inner = sorted((q for q in rs if all((q[0] + a, q[1] + b) in rs for a in (-5, 5) for b in (-5, 5))),
+                       key=lambda q: -((q[0] - dsc[0]) ** 2 + (q[1] - dsc[1]) ** 2))
+        check(bool(inner), "a removed-side pixel well inside the dragger")
+        if inner:
+            x, y = inner[len(inner) // 3]
+            pl0 = App.Placement(sph.Placement)
+            send5(QtCore.QEvent.MouseMove, x, y, NB)
+            pump(2)
+            send5(QtCore.QEvent.MouseButtonPress, x, y, L, L)
+            pump(2)
+            for k in range(1, 11):
+                send5(QtCore.QEvent.MouseMove, x + 4 * k, y + 2 * k, L)
+                pump(2)
+            send5(QtCore.QEvent.MouseButtonRelease, x + 40, y + 20, NB, L)
+            pump(10)
+            names = [o.ObjectName for o in Gui.Selection.getSelectionEx("", 0)]
+            check(sph.Placement.Base.distanceToPoint(pl0.Base) > 1.0 and names == [asm5.Name],
+                  "a drag on the cut-away half moves the part (%.2f mm), which stays selected (%s)"
+                  % (sph.Placement.Base.distanceToPoint(pl0.Base), names))
+        Gui.Selection.clearSelection()
+        pump(10)
+        check(not dragger_hits(), "deselected: no dragger, and no copy of it")
+    Gui.ActiveDocument.resetEdit()
+    pump(10)
+    check(s5.renderer.uncut_items.getNumChildren() == 0, "the copy goes when the assembly is no longer active")
+
+    s5.set_shown(False)
+    check(on_top.findChild(s5.renderer.clip_group) < 0 and sel5.findChild(s5.renderer.clip_group) < 0,
+          "hidden: the clip planes leave both places")
+    s5.set_shown(True)
+    check(on_top.findChild(s5.renderer.clip_group) == 0 and sel5.findChild(s5.renderer.clip_group) == clip_i,
+          "shown again: back in both")
+    s5.close()
+    check(on_top.findChild(s5.renderer.clip_group) < 0 and sel5.getNumChildren() == len(names5) - 2,
+          "Remove takes the clip planes from both places")
+
+    # 12b. the assembly's joint markers stay whole too (2026-12-20) ---------------------------
+    # before section 12's document closes: a widget made right after its view went could get
+    # the freed address, and PySide handed back the dead view's wrapper ("already deleted")
+    import JointObject
+    import UtilsAssembly
+    doc4 = App.newDocument("CutJoints")
+    asm6 = doc4.addObject("Assembly::AssemblyObject", "Assembly")
+    jb = doc4.addObject("Part::Box", "Box1")
+    jb.Length, jb.Width, jb.Height = 30, 20, 20
+    jc = doc4.addObject("Part::Cylinder", "Cyl")
+    jc.Radius, jc.Height = 12, 20
+    jc.Placement.Base = App.Vector(60, 10, 0)
+    asm6.addObject(jb)
+    asm6.addObject(jc)
+    doc4.recompute()
+    jg6 = UtilsAssembly.getJointGroup(asm6)
+    for part in (jb, jc):                              # both grounded: the solver moves nothing
+        gnd = jg6.newObject("App::FeaturePython", "GroundedJoint")
+        JointObject.GroundedJoint(gnd, part)
+        JointObject.ViewProviderGroundedJoint(gnd.ViewObject)
+    jt = jg6.newObject("App::FeaturePython", "Joint")
+    JointObject.Joint(jt, 0)                           # Fixed
+    JointObject.ViewProviderJoint(jt.ViewObject)
+    ctop = "Cyl.Edge%d" % (1 + max((k for k, e in enumerate(jc.Shape.Edges) if hasattr(e.Curve, "Center")),
+                                   key=lambda k: jc.Shape.Edges[k].Curve.Center.z))
+    # first marker in the middle of Box1's top face (no edge there to take the click)
+    jt.Proxy.setJointConnectors(jt, [[asm6, ["Box1.Face6", "Box1.Face6"]], [asm6, [ctop, ctop]]])
+    doc4.recompute()
+    pump(10)
+    view4 = Gui.getDocument(doc4.Name).mdiViewsOfType("Gui::View3DInventor")[0]
+    w = view4.graphicsView()
+    while w is not None and not isinstance(w, QtGui.QMdiSubWindow):
+        w = w.parentWidget()
+    if w is not None:
+        mw.findChild(QtGui.QMdiArea).setActiveSubWindow(w)
+        pump(10)
+    view4.getCameraNode().orientation.setValue(coin.SbRotation(0.424708, 0.17592, 0.339851, 0.820473))
+    pump(4)
+    view4.fitAll()
+    pump(10)
+    Gui.getDocument(doc4.Name).setEdit(asm6.Name)
+    pump(10)
+    jcs = jt.ViewObject.Proxy.switch_JCS1
+    mc = np.array(jcs.transform.translation.getValue().getValue(), dtype=float)
+    Gui.Selection.clearSelection()
+    s6 = S.Session.open()
+    pump()
+    s6.set_reference(RF.Reference(mc, (0, 1, 0), None, "test", "default plane"))
+    s6.show_panel(False)
+    s6._update_caps()
+    pump(6)
+    jroot = int(jt.ViewObject.RootNode.this)
+    check(jroot in {it[0] for it in s6.scene.controls()}, "the joint is among what the section doesn't cut")
+    vp6 = view4.graphicsView().viewport()
+    rm6 = view4.getViewer().getSoRenderManager()
+    msc = s6.gizmo.to_screen(mc)
+    mgrid = [(int(msc[0] + dx), int(msc[1] + dy)) for dy in range(-90, 91, 3) for dx in range(-90, 91, 3)]
+    pj = s6.planes[0]
+
+    def marker_picks(every=False):
+        """Per pixel: [(through the copy, removed side, point)] of the joint's picked points."""
+        res = []
+        for x, y in mgrid:
+            rp = coin.SoRayPickAction(rm6.getViewportRegion())
+            rp.setPoint(coin.SbVec2s(int(x), int(vp6.height() - 1 - y)))
+            rp.setRadius(1)
+            rp.setPickAll(every)
+            rp.apply(rm6.getSceneGraph())
+            pps = rp.getPickedPointList()
+            hits = []
+            for i in range(pps.getLength() if every else min(1, pps.getLength())):
+                path = pps[i].getPath()
+                nodes = [int(path.getNode(k).this) for k in range(path.getLength())]
+                if jroot in nodes:
+                    q = np.array(pps[i].getPoint().getValue(), dtype=float)
+                    hits.append((int(s6.renderer.root.this) in nodes, float(pj.n @ (q - pj.origin)) > 1e-6, q))
+            res.append(((x, y), hits))
+        return res
+    s6.set_shown(False)
+    pump(4)
+    whole = sum(1 for _, h in marker_picks() if h)
+    s6.set_shown(True)
+    s6.show_panel(False)
+    s6._update_caps()
+    pump(6)
+    near = [(xy, h[0]) for xy, h in marker_picks() if h]
+    removed = [(xy, h) for xy, h in near if h[1]]
+    kept = [(xy, h) for xy, h in near if not h[1]]
+    check(whole > 30 and abs(len(near) - whole) <= 2,
+          "the joint's markers are whole under the section (%d pixels, %d without the section)" % (len(near), whole))
+    check(len(removed) > 10 and all(h[0] for _, h in removed) and not any(h[0] for _, h in kept),
+          "the copy takes the removed side (%d of %d), FreeCAD's own the kept side (%d of %d)"
+          % (sum(1 for _, h in removed if h[0]), len(removed), sum(1 for _, h in kept if not h[0]), len(kept)))
+    twice = sum(1 for _, hits in marker_picks(True)
+                if any(np.linalg.norm(hits[a][2] - hits[b][2]) < 1e-4 for a in range(len(hits)) for b in range(a)))
+    check(twice <= 1, "the transparent disc is drawn once (%d pixels twice, a seam pixel allowed)" % twice)
+
+    def click4(xy):
+        x, y = xy
+        Gui.Selection.clearSelection()
+        pump(4)
+        for kind, buttons, button in ((QtCore.QEvent.MouseMove, NB, NB), (QtCore.QEvent.MouseButtonPress, L, L),
+                                      (QtCore.QEvent.MouseButtonRelease, NB, L)):
+            pos = QtCore.QPointF(x, y)
+            QtGui.QApplication.sendEvent(vp6, QtGui.QMouseEvent(kind, pos, vp6.mapToGlobal(pos.toPoint()),
+                                                                button, buttons, QtCore.Qt.NoModifier))
+            pump(4)
+        pump(4)
+        return [o.Name for o in Gui.Selection.getSelection()]
+
+    def middle(pts):
+        ps = {xy for xy, _ in pts}
+        inner = sorted((q for q in ps if all((q[0] + a, q[1] + b) in ps for a in (-3, 3) for b in (-3, 3))),
+                       key=lambda q: (q[0] - msc[0]) ** 2 + (q[1] - msc[1]) ** 2)
+        return inner[len(inner) // 2] if inner else None
+    for side, pts in (("the cut-away half (the copy)", removed), ("the kept half (FreeCAD's)", kept)):
+        xy = middle(pts)
+        got = click4(xy) if xy else None
+        check(got == [jt.Name], "a click on %s selects the joint (%s)" % (side, got))
+    jt.ViewObject.Visibility = False
+    s6._update_caps()
+    pump(6)
+    check(not any(h for _, h in marker_picks()), "a hidden joint: no markers, and no copy of them")
+
+    # 13. an error in the Report view: the first in full, its repeats summed up once (2026-12-20).
+    # Planted where the forum report's came from: snapping, on every move of a head drag.
+    # (In this document: a new view right after another closed can be a dead wrapper, see 12b.)
+    import re
+    from freecad.CutPlane import report as RP
+    plant_window.append(len(report_text()))           # from here our own errors are planted
+    rv = mw.findChild(QtGui.QTextEdit, "Report view")
+    check(rv is not None, "FreeCAD's Report view is there")
+    if rv is not None:
+        s6.show_panel(True)
+        s6._update_caps()
+        pump(6)
+
+        def planted(*_a):
+            raise TypeError("planted for the test")
+        s6.inference_point = planted
+        before = len(rv.toPlainText())
+        g6 = s6.gizmo
+        head6 = g6.head_point()
+        a6, b6 = g6.to_screen(head6), g6.to_screen(head6 - pj.n * 8.0)
+
+        def send6(kind, x, y, buttons, button=NB):
+            pos = QtCore.QPointF(x, y)
+            QtGui.QApplication.sendEvent(vp6, QtGui.QMouseEvent(kind, pos, vp6.mapToGlobal(pos.toPoint()),
+                                                                button, buttons, QtCore.Qt.NoModifier))
+        send6(QtCore.QEvent.MouseMove, a6[0], a6[1], NB)
+        pump(2)
+        send6(QtCore.QEvent.MouseButtonPress, a6[0], a6[1], L, L)
+        pump(2)
+        for t in np.linspace(0, 1, 13)[1:]:
+            q = a6 + (b6 - a6) * t
+            send6(QtCore.QEvent.MouseMove, q[0], q[1], L)
+            pump(1)
+        send6(QtCore.QEvent.MouseButtonRelease, b6[0], b6[1], NB, L)
+        pump(4)
+        during = rv.toPlainText()[before:]
+        t_end = time.time() + RP.QUIET + 0.8
+        while time.time() < t_end:
+            pump(5)
+        after = rv.toPlainText()[before:]
+        del s6.inference_point
+        check(during.count("CutPlane handles: TypeError: planted for the test\n") == 1
+              and "Traceback (most recent call last)" in during and "numpy " in during
+              and "Please report it at https://" in during,
+              "the first error is printed once, in full: traceback, versions, where to report")
+        check(during.count("CutPlane handles") == 1, "its repeats print nothing during the drag (%d lines)"
+              % during.count("CutPlane handles"))
+        sums = re.findall(r"CutPlane handles: the same error (\d+) more times", after)
+        check(len(sums) == 1 and int(sums[0]) >= 8 and after.count("CutPlane handles") == 2,
+              "one line sums up the repeats when they stop (%s)" % sums)
+    s6.close()
+    Gui.getDocument(doc4.Name).resetEdit()
+    pump(6)
+    plant_window.append(len(report_text()))           # to here
+
+    # -- 14. View > Fit all frames the model, not CutPlane's own nodes --------
+    # The plane frame and the handle are tools, not model (render.py keeps them in an
+    # SoSkipBoundingGroup). Every diagonal below is measured with the panel open, so the
+    # viewport is the same in all of them and the window layout cannot decide the result.
+    out("-- 14. Fit all")
+    doc5 = App.newDocument("CutFit")
+    fb5 = doc5.addObject("Part::Box", "Box")
+    fb5.Length = fb5.Width = fb5.Height = 20
+    doc5.recompute()
+    pump(10)
+    view5 = Gui.getDocument(doc5.Name).mdiViewsOfType("Gui::View3DInventor")[0]
+    w5 = view5.graphicsView()
+    while w5 is not None and not isinstance(w5, QtGui.QMdiSubWindow):
+        w5 = w5.parentWidget()
+    if w5 is not None:
+        mw.findChild(QtGui.QMdiArea).setActiveSubWindow(w5)
+        pump(10)
+    view5.getCameraNode().orientation.setValue(coin.SbRotation(0.424708, 0.17592, 0.339851, 0.820473))
+    pump(4)
+    s7 = S.Session.open()
+    pump()
+    s7.show_panel(True)
+    pump(4)
+
+    def place5(x):
+        """Put the plane x mm along +X from the box's centre, and draw it."""
+        s7.set_reference(RF.Reference(np.array((10.0 + x, 10, 10)), np.array((1.0, 0, 0)), None,
+                                      "fit", "default plane"))
+        s7._update_caps()
+        pump(6)
+
+    def fit_diagonal():
+        """The box's diagonal on screen, in pixels, after Fit all."""
+        view5.fitAll()
+        pump(6)
+        p0 = np.array(view5.getPointOnViewport(App.Vector(0, 0, 0)))
+        p1 = np.array(view5.getPointOnViewport(App.Vector(20, 20, 20)))
+        return float(np.linalg.norm(p1 - p0))
+
+    place5(0.0)
+    s7.renderer.remove()                        # the model alone; the panel stays open
+    pump(4)
+    d_model = fit_diagonal()
+    s7.renderer.attach()
+    s7._update_caps()
+    pump(6)
+    d_mid = fit_diagonal()                      # frame and handle on the plane in the middle
+    place5(100.0)                               # frame and handle far outside the box
+    d_far = fit_diagonal()
+    out("  box diagonal px: model alone %.1f, section %.1f, plane 100 mm out %.1f"
+        % (d_model, d_mid, d_far))
+    check(abs(d_mid - d_model) < 0.01 * d_model,
+          "Fit all frames the model, not the plane frame and handle (%.1f vs %.1f px)"
+          % (d_mid, d_model))
+    check(abs(d_far - d_model) < 0.01 * d_model,
+          "a plane 100 mm outside the model does not change Fit all (%.1f vs %.1f px)"
+          % (d_far, d_model))
+    # Only Fit all leaves the handle out: the camera's near and far planes are still fitted
+    # to it, so it is still drawn when the plane is far outside the model.
+    cn5 = view5.getCameraNode()
+    cn5.height.setValue(cn5.height.getValue() * 8.0)
+    s7._update_caps()
+    pump(8)
+    img5 = view5.getViewer().grabFramebuffer().convertToFormat(QtGui.QImage.Format_RGB888)
+    a5 = np.frombuffer(img5.constBits(), np.uint8, count=img5.sizeInBytes())
+    a5 = a5.reshape(img5.height(), img5.bytesPerLine())[:, :3 * img5.width()].reshape(
+        img5.height(), img5.width(), 3)
+    stem = int(((a5[..., 0] > 200) & (a5[..., 1] > 180) & (a5[..., 2] < 90)).sum())
+    check(stem > 50, "the handle is still drawn when it is outside the model's box (%d px)" % stem)
+    s7.close()
+    App.closeDocument(doc5.Name)
+    pump(6)
+
+    App.closeDocument(doc4.Name)
+    pump(10)
+    App.closeDocument(doc3.Name)                      # only now: see section 12b's note
+    pump(10)
+
+    # -- 15. who printed what ------------------------------------------------
+    # So that a watcher can tell our errors from FreeCAD's. What FreeCAD says here is its
+    # own: a joint whose connectors name its assembly, the form the Assembly workbench
+    # itself makes, has the assembly depending on the joint and the joint on the assembly,
+    # and FreeCAD prints "The graph must be a DAG" over it. It does the same in a
+    # freecadcmd script with CutPlane not loaded (dev/out/jointnoise.py).
+    out("-- 15. the Report view")
+    text = report_text()
+    a, b = (plant_window + [len(text), len(text)])[:2]
+    outside = text[rv_mark:a] + text[b:]
+    for ln in (l.strip() for l in outside.splitlines()):
+        if ln:
+            out("     FreeCAD said: %s" % ln)
+    ours = [ln for ln in outside.splitlines() if "CutPlane" in ln or "Traceback" in ln]
+    check(not ours, "nothing of ours in the Report view outside section 13 (%s)" % ours[:2])
 
 
 try:

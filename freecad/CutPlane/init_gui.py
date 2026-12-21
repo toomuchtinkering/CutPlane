@@ -8,6 +8,11 @@ try:
 
     commands.register()
 except Exception as e:  # never stop FreeCAD from starting
-    import FreeCAD
+    try:
+        from . import report
 
-    FreeCAD.Console.PrintError("CutPlane: could not register its commands: %s\n" % e)
+        report.error("start-up: could not register its commands")
+    except Exception:
+        import FreeCAD
+
+        FreeCAD.Console.PrintError("CutPlane: could not register its commands: %s\n" % e)

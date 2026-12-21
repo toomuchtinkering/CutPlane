@@ -25,6 +25,8 @@ if [ "${ISOLATE:-1}" != 0 ]; then
     ver=$(echo "$FCVER" | sed -n 's/^\([0-9]*\)\.\([0-9]*\).*/v\1-\2/p')
     [ -n "$ver" ] || { echo "run_gui.sh: set FCVER (for example FCVER=26.3) or ISOLATE=0" >&2; exit 2; }
     home=${FCHOME:-$root/dev/out/fc-home}
+    # absolute: FreeCAD ignores relative XDG folders and would use the default ones
+    case "$home" in /*) ;; *) home="$PWD/$home" ;; esac
     mkdir -p "$home/config" "$home/cache" "$home/data/FreeCAD/$ver/Mod"
     ln -sfn "$root" "$home/data/FreeCAD/$ver/Mod/CutPlane"
     cfg=$home/config/FreeCAD/$ver/user.cfg

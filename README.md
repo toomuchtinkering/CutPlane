@@ -379,6 +379,13 @@ in the wrong place once the view turns.
 * Check that there is no `ADDON_DISABLED` file in the folder; the Addon Manager
   creates one when you disable an addon.
 
+**CutPlane printed an error in the Report view.** The first time an error
+happens it comes in full: the traceback, the versions of CutPlane, FreeCAD,
+Python, numpy, shapely and your system, and the address of the
+[issue tracker](https://github.com/toomuchtinkering/CutPlane/issues). Please
+open an issue with those lines. If it happens again, CutPlane only counts it
+and sums the repeats up in one line.
+
 **Clicking in the 3D view doesn't select anything, or Measure ignores my
 clicks.** The panel is open, so clicks place the plane. Press **Done**.
 
@@ -413,7 +420,15 @@ vertex so the plane passes through it exactly.
   workbenches' objects. Each part's colour, placement and visibility are what
   the screen shows.
 * **Clipping on the graphics card.** Clip planes (`SoClipPlane`) cut the
-  scene there, so the clipping always follows the mouse at once.
+  scene there, so the clipping always follows the mouse at once. They cut the
+  objects, not FreeCAD's tools: the Transform tool's dragger, a sketch in
+  edit, the Assembly workbench's move dragger and joint markers, and
+  measurements stay whole.
+  A part you drag with either dragger is cut again as it moves. (The move
+  dragger appears when you select one part of the active assembly; close the
+  panel with Done first, because while it is open a click places the plane.)
+
+  ![Both parts of an assembly cut and hatched, while the move dragger, the grounded-joint padlock and a 72.11 mm measurement are drawn whole over the cut](docs/images/tools_whole.png)
 * **Cut faces on the CPU.** The display mesh is sliced (numpy), and the
   outlines with their holes are built and triangulated (shapely and GEOS). The
   hatch is a numpy scanline. Because the cut faces are real geometry in the
@@ -453,9 +468,11 @@ planes at once, and without touching the document.
 
 ## Development
 
-    tests/run_unit.sh                              # geometry core, no FreeCAD needed
+    tests/run_unit.sh                              # geometry core and error reports, no FreeCAD needed
     tests/run_gui.sh                               # end-to-end in the FreeCAD GUI on Xvfb
     tests/run_gui.sh tests/gui_test_models.py      # PartDesign, datums, an assembly, heavy models
+    tests/run_gui.sh tests/gui_test_zoo.py         # awkward geometry: spheres, cones, meshes, shells
+    tests/run_gui.sh tests/gui_test_ui.py          # what the section cuts and what it leaves whole
     tests/run_gui.sh tests/install_check.py        # the installed addon registers its commands
     dev/make_docs.sh                               # remakes the pictures in docs/images
 
@@ -473,7 +490,8 @@ The code is in `freecad/CutPlane/`:
 * `panel.py`: the panel;
 * `reference.py`: the click rules;
 * `scene.py`: reading the 3D scene;
-* `render.py`: the nodes drawn.
+* `render.py`: the nodes drawn;
+* `report.py`: error reports in the Report view, unit-tested.
 
 ## Credits and licence
 

@@ -98,8 +98,11 @@ def frame_axes(top, path):
 # Shapes
 # ----------------------------------------------------------------------
 def from_face(face, picked, toward, axes, label=""):
-    surf = face.Surface
-    kind = type(surf).__name__
+    try:
+        surf = face.Surface             # TypeError for some surfaces ("undefined surface type")
+    except Exception:
+        surf = None
+    kind = type(surf).__name__ if surf is not None else ""
     P = np.asarray(picked, float) if picked is not None else vec(face.CenterOfMass)
 
     axis = center = None
@@ -118,7 +121,7 @@ def from_face(face, picked, toward, axes, label=""):
 
     # planar or general surface: tangent plane at the picked point, outward normal
     try:
-        uv = face.Surface.parameter(app_vec(P))
+        uv = surf.parameter(app_vec(P))
         n = vec(face.normalAt(*uv))
     except Exception:
         n = vec(face.normalAt(0, 0))
@@ -134,8 +137,13 @@ def from_face(face, picked, toward, axes, label=""):
 
 
 def from_edge(edge, picked, toward, axes, label=""):
-    curve = edge.Curve
-    kind = type(curve).__name__
+    if edge.Degenerated:                # a sphere's pole, a cone's apex: no direction
+        return None
+    try:
+        curve = edge.Curve              # TypeError for an edge without a 3D curve
+    except Exception:
+        curve = None
+    kind = type(curve).__name__ if curve is not None else ""
     P = np.asarray(picked, float) if picked is not None else vec(edge.CenterOfMass)
     if kind in ("Line", "LineSegment") or (len(edge.Vertexes) == 2 and edge.Length > 0
                                            and abs(edge.Length - edge.Vertexes[0].Point.distanceToPoint(
@@ -149,9 +157,12 @@ def from_edge(edge, picked, toward, axes, label=""):
         n = geom.plane_through_axis(axis, toward, axes)
         return Reference(center, n, axis, label, "axis of circle")
     try:
-        t = vec(edge.tangentAt(edge.Curve.parameter(app_vec(P))))
+        t = vec(edge.tangentAt(curve.parameter(app_vec(P))))
     except Exception:
-        t = vec(edge.tangentAt(edge.FirstParameter))
+        try:
+            t = vec(edge.tangentAt(edge.FirstParameter))
+        except Exception:
+            return None
     n = geom.plane_through_axis(t, toward, axes)
     return Reference(P, n, t, label, "edge")
 
