@@ -14,6 +14,10 @@ import FreeCADGui as Gui
 from . import icon
 
 TOGGLE = "CutPlane_ToggleSection"
+# The commands change the view, never the document. Without a CmdType FreeCAD assumes they
+# change the document too, and disables them while a task dialog is open (a sketch in edit,
+# the Transform tool).
+VIEW_ONLY = "Alter3DView"
 
 
 def _active_3d_view():
@@ -67,6 +71,7 @@ class SectionViewCommand:
     def GetResources(self):
         return {
             "Pixmap": icon("CutPlane_Section.svg"),
+            "CmdType": VIEW_ONLY,
             "MenuText": "Section view",
             "ToolTip": ("Live section view: click a face, edge or datum to place the cutting plane, "
                         "drag its handles, see the cut faces filled and hatched. Opens the section's "
@@ -88,6 +93,7 @@ class EditSectionCommand(SectionViewCommand):
     def GetResources(self):
         return {
             "Pixmap": icon("CutPlane_Edit.svg"),
+            "CmdType": VIEW_ONLY,
             "MenuText": "Edit section view",
             "ToolTip": "Show the section view panel and handles again (same as Section view)",
         }
@@ -97,6 +103,7 @@ class ToggleSectionCommand:
     def GetResources(self):
         return {
             "Pixmap": icon("CutPlane_Toggle.svg"),
+            "CmdType": VIEW_ONLY,
             "MenuText": "Toggle section view",
             "ToolTip": ("Hide or show the section and keep its planes and settings. "
                         "Starts a section if there is none."),
@@ -117,6 +124,7 @@ class RemoveSectionCommand:
     def GetResources(self):
         return {
             "Pixmap": icon("CutPlane_Remove.svg"),
+            "CmdType": VIEW_ONLY,
             "MenuText": "Remove section view",
             "ToolTip": "End the section view of the active 3D view and forget its planes and part lists",
         }

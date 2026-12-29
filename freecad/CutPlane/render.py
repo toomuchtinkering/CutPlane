@@ -127,7 +127,7 @@ class PlaneCaps:
         hints.shapeType = coin.SoShapeHints.UNKNOWN_SHAPE_TYPE   # two-sided lighting
         self.sep.addChild(hints)
 
-        # fill: one face set, one material per triangle
+        # fill: one material and one face set per colour (_fill), over shared points
         fill = coin.SoSeparator()
         self.sep.addChild(fill)
         fill.addChild(_offset(FILL_OFFSET))
@@ -136,15 +136,11 @@ class PlaneCaps:
         nb = coin.SoNormalBinding()
         nb.value = coin.SoNormalBinding.OVERALL
         fill.addChild(nb)
-        self.fill_mat = coin.SoMaterial()
-        fill.addChild(self.fill_mat)
-        mb = coin.SoMaterialBinding()
-        mb.value = coin.SoMaterialBinding.PER_FACE_INDEXED
-        fill.addChild(mb)
         self.fill_coords = coin.SoCoordinate3()
         fill.addChild(self.fill_coords)
-        self.fill = coin.SoIndexedFaceSet()
-        fill.addChild(self.fill)
+        self.fills = coin.SoGroup()
+        self._filled = []                    # (colour, first point, triangles) per face set in it
+        fill.addChild(self.fills)
 
         # lines and overlaps: unlit
         lines = coin.SoSeparator()
@@ -211,9 +207,9 @@ class PlaneCaps:
     def clear(self):
         for c in (self.fill_coords, self.ov_coords, self.hatch_coords, self.strip_coords, self.outline_coords):
             c.point.setNum(0)
-        for f in (self.fill, self.ov):
-            f.coordIndex.setNum(0)
-        self.fill.materialIndex.setNum(0)
+        self.fills.removeAllChildren()
+        self._filled = []
+        self.ov.coordIndex.setNum(0)
         for ls in (self.hatch, self.strip, self.outline):
             ls.numVertices.setNum(0)
 
@@ -223,42 +219,62 @@ class PlaneCaps:
             self.clips.addChild(c)
 
     @staticmethod
-    def _faces(coord_node, faceset, tris3d):
-        m = len(tris3d)
-        _set_points(coord_node, tris3d.reshape(-1, 3))
+    def _index(faceset, first, m):
+        """Make faceset draw m triangles from consecutive points, starting at point first."""
         idx = np.full((m, 4), -1, dtype=np.int64)
-        idx[:, :3] = np.arange(3 * m).reshape(m, 3)
+        idx[:, :3] = first + np.arange(3 * m).reshape(m, 3)
         faceset.coordIndex.setNum(4 * m)
         if m:
             faceset.coordIndex.setValues(0, 4 * m, idx.reshape(-1).tolist())
+
+    def _fill(self, fills):
+        """The cut faces: one material and one face set per colour. A single face set with a
+        list of colours does not do: Coin takes only the diffuse colour per face, and the
+        first emissive (and ambient) one for all, which tinted every cut face with the
+        colour of the first part. What has not changed since the last call is left alone: in
+        a drag that is every colour and, for prismatic parts, every index."""
+        by_color = {}
+        for t, c in fills:
+            if len(t):
+                by_color.setdefault(tuple(float(x) for x in c), []).append(t)
+        n = len(by_color)
+        while self.fills.getNumChildren() > 2 * n:
+            self.fills.removeChild(self.fills.getNumChildren() - 1)
+        while self.fills.getNumChildren() < 2 * n:
+            self.fills.addChild(coin.SoMaterial())
+            self.fills.addChild(coin.SoIndexedFaceSet())
+        old = self._filled[:n] + [(None, None, None)] * (n - len(self._filled))
+        self._filled = []
+        if not n:
+            self.fill_coords.point.setNum(0)
+            return
+        _set_points(self.fill_coords, np.concatenate([t for ts in by_color.values() for t in ts]).reshape(-1, 3))
+        first = 0
+        for k, (c, ts) in enumerate(by_color.items()):
+            m = sum(len(t) for t in ts)
+            if old[k][0] != c:
+                # lit with the plane normal like a face, plus some ambient and emissive light
+                # so a cap turned away from the light still reads clearly
+                mat = self.fills.getChild(2 * k)
+                mat.diffuseColor.setValue(*c)
+                mat.ambientColor.setValue(*(x * 0.35 for x in c))
+                mat.emissiveColor.setValue(*(x * 0.3 for x in c))
+                mat.specularColor.setValue(0.08, 0.08, 0.08)
+            if old[k][1:] != (first, m):
+                self._index(self.fills.getChild(2 * k + 1), first, m)
+            self._filled.append((c, first, m))
+            first += 3 * m
 
     def show(self, normal, fills, overlap, hatches, outlines, strips=()):
         """fills: [(tris3d (m,3,3), color)], overlap: tris3d, hatches: [(segs3d (k,2,3), color)],
         outlines: [(loops3d list, color)], strips: [(points3d (N,3), counts, color)], the wide
         outline as triangle strips (geom.outline_strip)."""
         self.normal.vector.setValue(_sbvec(normal))
-        tris = [t for t, _ in fills if len(t)]
-        if tris:
-            allt = np.concatenate(tris)
-            self._faces(self.fill_coords, self.fill, allt)
-            colors = [c for _, c in fills]
-            # lit with the plane normal like a face, plus some ambient and emissive light
-            # so a cap turned away from the light still reads clearly
-            for field, f in ((self.fill_mat.diffuseColor, 1.0), (self.fill_mat.ambientColor, 0.35),
-                             (self.fill_mat.emissiveColor, 0.3)):
-                field.setNum(len(colors))
-                field.setValues(0, len(colors), [[x * f for x in c] for c in colors])
-            self.fill_mat.specularColor.setNum(len(colors))
-            self.fill_mat.specularColor.setValues(0, len(colors), [[0.08, 0.08, 0.08]] * len(colors))
-            mi = np.concatenate([np.full(len(t), k) for k, (t, _) in enumerate(fills) if len(t)])
-            self.fill.materialIndex.setNum(len(mi))
-            self.fill.materialIndex.setValues(0, len(mi), mi.tolist())
-        else:
-            self.fill_coords.point.setNum(0)
-            self.fill.coordIndex.setNum(0)
-            self.fill.materialIndex.setNum(0)
+        self._fill(fills)
 
-        self._faces(self.ov_coords, self.ov, overlap if overlap is not None else np.zeros((0, 3, 3)))
+        ov = overlap if overlap is not None else np.zeros((0, 3, 3))
+        _set_points(self.ov_coords, ov.reshape(-1, 3))
+        self._index(self.ov, 0, len(ov))
 
         segs, cols = [], []
         for s, c in hatches:
