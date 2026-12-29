@@ -477,6 +477,7 @@ planes at once, and without touching the document.
     tests/run_gui.sh tests/gui_test_zoo.py         # awkward geometry: spheres, cones, meshes, shells
     tests/run_gui.sh tests/gui_test_ui.py          # what the section cuts and what it leaves whole
     tests/run_gui.sh tests/gui_test_colours.py     # the cut faces have their part's colour
+    tests/run_gui.sh tests/gui_test_panel.py       # labels in the panel, whole parts in moved containers
     tests/run_gui.sh tests/install_check.py        # the installed addon registers its commands
     dev/make_docs.sh                               # remakes the pictures in docs/images
 

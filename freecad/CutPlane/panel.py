@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 """The section view panel: a dock window, so the Tasks panel stays free (Measure etc.)."""
 
+from html import escape
+
 from PySide import QtCore, QtGui
 
 import FreeCADGui as Gui
@@ -20,6 +22,16 @@ def _button(text, tip, slot, checkable=False):
     b.setAutoRaise(False)
     b.clicked.connect(slot)
     return b
+
+
+def _label(text_format):
+    """A label for text with object labels in it. They come from the document and may hold
+    anything, "Shaft <2>" or an <img> that Qt would load, so nothing is left for Qt to guess:
+    plain text, or rich text with every object label escaped."""
+    lab = QtGui.QLabel()
+    lab.setTextFormat(text_format)
+    lab.setWordWrap(True)
+    return lab
 
 
 class SectionPanel(QtGui.QDockWidget):
@@ -67,8 +79,7 @@ class SectionPanel(QtGui.QDockWidget):
         row.addStretch(1)
         g.addLayout(row, 0, 0, 1, 4)
 
-        self.ref_label = QtGui.QLabel()
-        self.ref_label.setWordWrap(True)
+        self.ref_label = _label(QtCore.Qt.RichText)
         g.addWidget(self.ref_label, 1, 0, 1, 4)
 
         g.addWidget(QtGui.QLabel("Offset"), 2, 0)
@@ -118,10 +129,8 @@ class SectionPanel(QtGui.QDockWidget):
         self.mode.currentIndexChanged.connect(lambda i: self._set_mode(self.mode.itemData(i)))
         mode_row.addWidget(self.mode, 1)
         v2.addLayout(mode_row)
-        self.include_label = QtGui.QLabel()
-        self.include_label.setWordWrap(True)
-        self.exclude_label = QtGui.QLabel()
-        self.exclude_label.setWordWrap(True)
+        self.include_label = _label(QtCore.Qt.RichText)
+        self.exclude_label = _label(QtCore.Qt.RichText)
         for lab, which in ((self.include_label, "include"), (self.exclude_label, "exclude")):
             r = QtGui.QHBoxLayout()
             r.addWidget(lab, 1)
@@ -166,8 +175,7 @@ class SectionPanel(QtGui.QDockWidget):
         v3.addLayout(r3)
         lay.addWidget(box3)
 
-        self.status = QtGui.QLabel()
-        self.status.setWordWrap(True)
+        self.status = _label(QtCore.Qt.PlainText)
         lay.addWidget(self.status)
 
         bottom = QtGui.QHBoxLayout()
@@ -256,7 +264,7 @@ class SectionPanel(QtGui.QDockWidget):
             return
         p = self.s.planes[self.s.active]
         kind = p.ref.kind
-        self.ref_label.setText("<b>%s</b>%s" % (p.label or "Plane", (" — " + kind) if kind else ""))
+        self.ref_label.setText("<b>%s</b>%s" % (escape(p.label or "Plane"), (" — " + kind) if kind else ""))
         self.offset.blockSignals(True)
         self.offset.setValue(p.offset())
         step = max(self.s.hatch_spacing(), 0.01)
@@ -266,8 +274,8 @@ class SectionPanel(QtGui.QDockWidget):
         self.tilt_label.setText("tilted %.1f°" % t if t > 0.05 else "")
 
     def refresh_lists(self):
-        inc = ", ".join(self.s.part_label(k) for k in self.s.include)
-        exc = ", ".join(self.s.part_label(k) for k in self.s.exclude)
+        inc = escape(", ".join(self.s.part_label(k) for k in self.s.include))
+        exc = escape(", ".join(self.s.part_label(k) for k in self.s.exclude))
         self.include_label.setText("Only cut: %s" % (inc or "<i>all visible parts</i>"))
         self.exclude_label.setText("Not cut: %s" % (exc or "<i>none</i>"))
 
