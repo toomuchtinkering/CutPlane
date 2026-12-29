@@ -8,8 +8,6 @@ part. View only: the document is never changed.
 
 import os
 
-__version__ = "0.1.0"
-
 ICONS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "resources", "icons")
 
 

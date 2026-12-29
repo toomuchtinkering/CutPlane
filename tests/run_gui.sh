@@ -8,7 +8,8 @@
 #                             throw-away set in dev/out/fc-home (which has only CutPlane)
 #   FCHOME=dir                another throw-away folder
 #   FCTHEME="FreeCAD Dark"    a new throw-away configuration starts with this theme, and
-#                             with docks instead of 26.3's overlays (for the docs pictures)
+#                             with docks instead of 26.3's overlays, in English (for the docs
+#                             pictures)
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(dirname "$here")
 script=${1:-$here/gui_test.py}
@@ -49,6 +50,14 @@ for name in ("Root", "BaseApp", "MainWindow", "DockWindows"):
         or ET.SubElement(g, "FCParamGroup", Name=name)
 for side in ("OverlayLeft", "OverlayRight", "OverlayTop", "OverlayBottom"):
     ET.SubElement(ET.SubElement(g, "FCParamGroup", Name=side), "FCText", Name="Widgets").text = ""
+# English menus whatever the computer's language: the pictures are for the README
+g = tree.getroot()
+for name in ("Root", "BaseApp", "Preferences", "General"):
+    g = next((c for c in g if c.tag == "FCParamGroup" and c.get("Name") == name), None) \
+        or ET.SubElement(g, "FCParamGroup", Name=name)
+for old in [c for c in g if c.tag == "FCText" and c.get("Name") == "Language"]:
+    g.remove(old)
+ET.SubElement(g, "FCText", Name="Language").text = "English"
 tree.write(sys.argv[1], encoding="UTF-8", xml_declaration=True)
 PY
     fi

@@ -37,6 +37,7 @@ overlaps, the preferences and how to install it.
 * [Limits](#limits)
 * [Other ways to see inside a model](#other-ways-to-see-inside-a-model)
 * [Development](#development)
+* [Security and privacy](#security-and-privacy)
 * [Credits and licence](#credits-and-licence)
 
 ## Features
@@ -141,6 +142,8 @@ CutPlane adds three commands to the View menu, next to *Clipping plane*
   Without a section, it starts one.
 * **Remove section view** ends the section and forgets it, like **Remove** in
   the panel.
+
+All three also work while you edit a sketch or move a part with the Transform tool.
 
 While the 3D view has a section, its right-click menu also has Toggle and
 Remove. Tools ▸ Customize ▸ Keyboard changes the shortcuts; give Remove one if
@@ -473,6 +476,7 @@ planes at once, and without touching the document.
     tests/run_gui.sh tests/gui_test_models.py      # PartDesign, datums, an assembly, heavy models
     tests/run_gui.sh tests/gui_test_zoo.py         # awkward geometry: spheres, cones, meshes, shells
     tests/run_gui.sh tests/gui_test_ui.py          # what the section cuts and what it leaves whole
+    tests/run_gui.sh tests/gui_test_colours.py     # the cut faces have their part's colour
     tests/run_gui.sh tests/install_check.py        # the installed addon registers its commands
     dev/make_docs.sh                               # remakes the pictures in docs/images
 
@@ -492,6 +496,11 @@ The code is in `freecad/CutPlane/`:
 * `scene.py`: reading the 3D scene;
 * `render.py`: the nodes drawn;
 * `report.py`: error reports in the Report view, unit-tested.
+
+## Security and privacy
+
+CutPlane makes no network connections and collects no data. Please report security
+problems privately, as described in [SECURITY.md](SECURITY.md).
 
 ## Credits and licence
 

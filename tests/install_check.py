@@ -118,6 +118,28 @@ try:
     pump()
     seen = context_menu()
     check("Remove section view" not in seen, "after Remove, no Remove in the context menu")
+    # While a task dialog is open FreeCAD disables every command whose CmdType allows changes
+    # to the document, and that is the default. Ours only change the view: they must work.
+    doc.addObject("Sketcher::SketchObject", "Sketch")
+    doc.recompute()
+    s = S.Session.open()
+    s.show_panel(False)
+    names = ("CutPlane_SectionView", "CutPlane_ToggleSection", "CutPlane_RemoveSection")
+    for obj, mode, what in (("Sketch", 0, "a sketch in edit"), ("Box", 1, "the Transform tool open")):
+        Gui.ActiveDocument.setEdit(doc.getObject(obj), mode)
+        pump(40)                            # FreeCAD updates its commands on a timer
+        check(bool(Gui.Control.activeDialog()), "%s: a task dialog is open" % what)
+        off = [n for n in names if not all(a.isEnabled() for a in Gui.Command.get(n).getAction())]
+        check(not off, "%s: the commands stay enabled (disabled: %s)" % (what, off))
+        shown = s.shown
+        for want in (not shown, shown):
+            Gui.Command.get("CutPlane_ToggleSection").getAction()[0].trigger()
+            pump()
+            check(s.shown == want, "%s: Toggle section view %s the section" % (what, "shows" if want else "hides"))
+        Gui.ActiveDocument.resetEdit()
+        Gui.Control.closeDialog()
+        pump()
+    s.close()
 except Exception:
     out(traceback.format_exc()); fails.append("exception")
 finally:
