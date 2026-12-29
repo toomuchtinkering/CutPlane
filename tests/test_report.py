@@ -5,12 +5,28 @@ Run:  tests/run_unit.sh
 import os
 import re
 import sys
+import types
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "freecad", "CutPlane"))
 import report  # noqa: E402
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+
+
+class Metadata:
+    """Stands in for FreeCAD.Metadata, which reads package.xml in FreeCAD (the real one is
+    checked in gui_test_panel.py)."""
+
+    def __init__(self, path):
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        self.Version = re.search(r"<version>([^<]+)</version>", text).group(1)
+        self.Urls = [{"type": t, "location": u}
+                     for t, u in re.findall(r'<url type="(\w+)"[^>]*>([^<]+)</url>', text)]
+
+
+sys.modules["FreeCAD"] = types.SimpleNamespace(Metadata=Metadata, Version=lambda: ["1", "2", "3"])
 
 
 class Clock:

@@ -484,7 +484,7 @@ class Renderer:
     # -- excluded parts ------------------------------------------------------
     def set_excluded(self, items):
         """items: [(key, node, 4x4 matrix)] parts drawn unclipped over their clipped original."""
-        keys = tuple((k, round(float(M.sum()), 9)) for k, _, M in items)
+        keys = tuple((k, tuple(np.round(M, 9).reshape(-1))) for k, _, M in items)
         if keys == self._excluded_keys:
             return
         self._excluded_keys = keys

@@ -30,12 +30,10 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 def _package_info():
     """(version, bug tracker URL) from the addon's package.xml, or ("?", "")."""
     try:
-        import xml.etree.ElementTree as ET
-        root = ET.parse(os.path.join(_HERE, "..", "..", "package.xml")).getroot()
-        ns = root.tag[:root.tag.index("}") + 1] if root.tag.startswith("{") else ""
-        version = (root.findtext(ns + "version") or "?").strip()
-        url = next(((u.text or "").strip() for u in root.iter(ns + "url") if u.get("type") == "bugtracker"), "")
-        return version, url
+        import FreeCAD
+        meta = FreeCAD.Metadata(os.path.join(_HERE, "..", "..", "package.xml"))
+        url = next((u["location"] for u in meta.Urls if u["type"] == "bugtracker"), "")
+        return meta.Version or "?", url
     except Exception:
         return "?", ""
 
